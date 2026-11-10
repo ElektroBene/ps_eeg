@@ -1,83 +1,72 @@
+"""CSV event logging with one uniquely named file per experiment run."""
 
-"""Log experiment events to a CSV file."""
+from __future__ import annotations
 
 import csv
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import TextIO
 
 
 class EventLogger:
-    """Write experiment events to a structured CSV file."""
+    """Write stimulus events to a run-specific CSV file."""
 
     FIELDNAMES = [
-        "event_id",
-        "session_id",
-        "trial_id",
-        "event_type",
-        "color",
-        "color_hex",
-        "trigger",
-        "key",
-        "unix_timestamp",
         "unix_timestamp_ns",
-        "monotonic_timestamp",
-        "monotonic_timestamp_ns",
+        "unix_timestamp_seconds",
+        "timestamp_utc",
+        "event",
+        "sequence_index",
+        "color_name",
+        "color_hex",
     ]
 
-    def __init__(self, output_directory, session_id):
-        self.session_id = session_id
-        self.event_id = 0
-
+    def __init__(self, output_directory: str | Path) -> None:
+        """Create a new CSV log file for this experiment run."""
         self.output_directory = Path(output_directory)
         self.output_directory.mkdir(parents=True, exist_ok=True)
 
-        self.file_path = (
-            self.output_directory / "experiment_events.csv"
-        )
+        # Microseconds plus a collision-safe suffix ensure distinct filenames.
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+        self.path = self.output_directory / f"experiment_{timestamp}.csv"
 
-        self.file = self.file_path.open(
-            mode="w",
-            newline="",
-            encoding="utf-8",
+        self._file: TextIO = self.path.open(
+            mode="x", newline="", encoding="utf-8"
         )
-
-        self.writer = csv.DictWriter(
-            self.file,
-            fieldnames=self.FIELDNAMES,
-        )
-
-        self.writer.writeheader()
-        self.file.flush()
+        self._writer = csv.DictWriter(self._file, fieldnames=self.FIELDNAMES)
+        self._writer.writeheader()
+        self._file.flush()
 
     def log_event(
         self,
-        event_type,
-        timestamp,
-        trial_id=None,
-        color=None,
-        trigger=None,
-        key=None,
-    ):
-        """Record a single experiment event."""
+        *,
+        unix_timestamp_ns: int,
+        event: str,
+        sequence_index: int | None = None,
+        color_name: str | None = None,
+        color_hex: str | None = None,
+    ) -> None:
+        """Append one event row and flush it to disk."""
+        self._writer.writerow({
+            "unix_timestamp_ns": unix_timestamp_ns,
+            "unix_timestamp_seconds": unix_timestamp_ns / 1_000_000_000,
+            "timestamp_utc": datetime.fromtimestamp(
+                unix_timestamp_ns / 1_000_000_000, tz=timezone.utc
+            ).isoformat(),
+            "event": event,
+            "sequence_index": sequence_index,
+            "color_name": color_name,
+            "color_hex": color_hex,
+        })
+        self._file.flush()
 
-        self.event_id += 1
+    def close(self) -> None:
+        """Close the underlying CSV file."""
+        if not self._file.closed:
+            self._file.close()
 
-        row = {
-            "event_id": self.event_id,
-            "session_id": self.session_id,
-            "trial_id": trial_id,
-            "event_type": event_type,
-            "color": color["name"] if color else None,
-            "color_hex": color["hex"] if color else None,
-            "trigger": trigger,
-            "key": key,
-            **timestamp,
-        }
+    def __enter__(self) -> "EventLogger":
+        return self
 
-        self.writer.writerow(row)
-        self.file.flush()
-
-    def close(self):
-        """Close the CSV file safely."""
-
-        if not self.file.closed:
-            self.file.close()
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.close()

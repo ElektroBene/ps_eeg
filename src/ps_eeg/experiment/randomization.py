@@ -1,63 +1,56 @@
+"""Generate randomized stimulus sequences."""
 
-"""Generate reproducible randomized stimulus sequences."""
+from __future__ import annotations
 
 import random
+from collections.abc import Sequence
 
 
-def generate_color_sequence(colors, number_of_stimuli, random_seed=None):
-    """
-    Generate a randomized sequence of color stimuli.
+def create_stimulus_sequence(
+    colors: Sequence[dict[str, str]],
+    number_of_stimuli: int,
+    seed: int | None = None,
+) -> list[dict[str, str]]:
+    """Create a randomized sequence without adjacent repetitions.
 
-    For two colors, the sequence alternates between both colors.
-    For more than two colors, each color is presented once per cycle,
-    with a randomized order.
+    With exactly two colors, the sequence alternates between them. With more
+    than two colors, each next color is selected randomly from all colors
+    except the previously selected color.
 
     Args:
-        colors (list): List of color dictionaries.
-        number_of_stimuli (int): Total number of presentations.
-        random_seed (int | None): Optional random seed.
+        colors: Color definitions containing at least ``name`` and ``hex``.
+        number_of_stimuli: Number of stimulus presentations to generate.
+        seed: Optional random seed for reproducible sequences.
 
     Returns:
-        list: Randomized list of color dictionaries.
+        A list of color definitions in presentation order.
+
+    Raises:
+        ValueError: If the configuration is invalid.
     """
     if not colors:
         raise ValueError("At least one color must be configured.")
-
     if number_of_stimuli < 1:
         raise ValueError("number_of_stimuli must be at least 1.")
+    if any("name" not in color or "hex" not in color for color in colors):
+        raise ValueError("Every color requires 'name' and 'hex' fields.")
 
-    if len(colors) != len({color["name"] for color in colors}):
-        raise ValueError("Color names must be unique.")
+    rng = random.Random(seed)
 
-    rng = random.Random(random_seed)
-
-    # One color: repeat the same color.
     if len(colors) == 1:
-        return [colors[0]] * number_of_stimuli
+        return [dict(colors[0]) for _ in range(number_of_stimuli)]
 
-    # Two colors: alternate between both colors.
     if len(colors) == 2:
-        first_color = rng.choice(colors)
-        second_color = colors[1] if first_color == colors[0] else colors[0]
-
+        first = rng.choice(list(colors))
+        second = colors[1] if first is colors[0] else colors[0]
         return [
-            first_color if i % 2 == 0 else second_color
-            for i in range(number_of_stimuli)
+            dict(first if index % 2 == 0 else second)
+            for index in range(number_of_stimuli)
         ]
 
-    # More than two colors: shuffle each complete cycle.
-    sequence = []
-    previous_color = None
-
-    while len(sequence) < number_of_stimuli:
-        cycle = colors.copy()
-        rng.shuffle(cycle)
-
-        # Avoid identical colors at cycle boundaries if possible.
-        if cycle[0] == previous_color and len(cycle) > 1:
-            cycle[0], cycle[1] = cycle[1], cycle[0]
-
-        sequence.extend(cycle)
-        previous_color = cycle[-1]
-
-    return sequence[:number_of_stimuli]
+    sequence: list[dict[str, str]] = []
+    for _ in range(number_of_stimuli):
+        candidates = [color for color in colors
+                      if not sequence or color["name"] != sequence[-1]["name"]]
+        sequence.append(dict(rng.choice(candidates)))
+    return sequence
