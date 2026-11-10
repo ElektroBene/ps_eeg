@@ -59,22 +59,16 @@ class ExperimentEngine:
         logger = EventLogger(logging["output_directory"])
         window = None
         experiment_clock = core.Clock()
+        # Map PsychoPy's global monotonic clock to Unix time.
+        unix_clock_offset_ns = (
+            UnixClock.now_ns() - int(core.getTime() * 1_000_000_000)
+        )
 
         try:
             window = visual.Window(
                 fullscr=bool(display.get("fullscreen", True)),
                 screen=int(display.get("screen_number", 0)),
                 color=hex_to_psychopy_rgb(display.get("background_color", "#000000")),
-                colorSpace="rgb",
-                units="pix",
-            )
-
-            window = visual.Window(
-                fullscr=bool(display.get("fullscreen", True)),
-                screen=int(display.get("screen_number", 0)),
-                color=hex_to_psychopy_rgb(
-                    display.get("background_color", "#000000")
-                ),
                 colorSpace="rgb",
                 units="pix",
             )
@@ -86,6 +80,7 @@ class ExperimentEngine:
             logger.log_event(
                 unix_timestamp_ns=UnixClock.now_ns(),
                 event="experiment_start",
+                response_target_color=experiment["response_target_color"],
             )
 
             for index, color in enumerate(self.sequence, start=1):
@@ -117,13 +112,40 @@ class ExperimentEngine:
                 while experiment_clock.getTime() - onset_time < float(
                     experiment["stimulus_duration_seconds"]
                 ):
-                    if "escape" in event.getKeys(keyList=["escape"]):
-                        logger.log_event(
-                            unix_timestamp_ns=UnixClock.now_ns(),
-                            event="experiment_aborted",
-                            sequence_index=index,
+                    key_events = event.getKeys(timeStamped=True)
+
+                    # protocol key presses
+                    for key_name, key_time in key_events:
+                        key_timestamp_ns = (
+                            unix_clock_offset_ns
+                            + int(float(key_time) * 1_000_000_000)
                         )
-                        return logger.path
+
+                        if key_name == "escape":
+                            logger.log_event(
+                                unix_timestamp_ns=key_timestamp_ns,
+                                event="experiment_aborted",
+                                sequence_index=index,
+                                color_name=color["name"],
+                                color_hex=color["hex"],
+                                key=key_name,
+                                response_target_color=experiment["response_target_color"],
+                            )
+                            return logger.path
+
+                        if key_name == "space":
+                            is_target = color["name"] == experiment["response_target_color"]
+
+                            logger.log_event(
+                                unix_timestamp_ns=key_timestamp_ns,
+                                event="key_press",
+                                sequence_index=index,
+                                color_name=color["name"],
+                                color_hex=color["hex"],
+                                key="space",
+                                response_target_color=experiment["response_target_color"],
+                                response_is_target=is_target,
+                            )
                     core.wait(0.001)
 
             logger.log_event(

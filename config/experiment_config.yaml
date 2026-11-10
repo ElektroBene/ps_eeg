@@ -3,6 +3,8 @@ experiment:
   number_of_stimuli: 30
   stimulus_duration_seconds: 2.0
   random_seed: null  # null creates a new random sequence for each run
+  # Space-bar responses are evaluated against this color.
+  response_target_color: "red"
 
 display:
   fullscreen: true

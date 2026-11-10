@@ -21,6 +21,9 @@ class EventLogger:
         "sequence_index",
         "color_name",
         "color_hex",
+        "key",
+        "response_target_color",
+        "response_is_target",
     ]
 
     def __init__(self, output_directory: str | Path) -> None:
@@ -47,19 +50,29 @@ class EventLogger:
         sequence_index: int | None = None,
         color_name: str | None = None,
         color_hex: str | None = None,
+        key: str | None = None,
+        response_target_color: str | None = None,
+        response_is_target: bool | None = None,
     ) -> None:
         """Append one event row and flush it to disk."""
+
         self._writer.writerow({
             "unix_timestamp_ns": unix_timestamp_ns,
+            "unix_timestamp_seconds": unix_timestamp_ns / 1_000_000_000,
             "timestamp_utc": datetime.fromtimestamp(
-                unix_timestamp_ns / 1_000_000_000, tz=timezone.utc
+                unix_timestamp_ns / 1_000_000_000,
+                tz=timezone.utc
             ).isoformat(),
             "timestamp_local": UnixClock.to_german_time(unix_timestamp_ns),
             "event": event,
             "sequence_index": sequence_index,
             "color_name": color_name,
             "color_hex": color_hex,
+            "key": key,
+            "response_target_color": response_target_color,
+            "response_is_target": response_is_target,
         })
+
         self._file.flush()
 
     def close(self) -> None:

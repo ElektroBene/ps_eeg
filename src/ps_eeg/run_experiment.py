@@ -40,6 +40,14 @@ def main() -> None:
 
     config = load_config(args.config)
     colors = config["stimuli"]["colors"]
+    color_names = [color["name"] for color in colors]
+    target_color = config["experiment"]["response_target_color"]
+    if target_color not in color_names:
+        raise ValueError(
+            f"Target color '{target_color}' is not configured. "
+            f"Available colors: {color_names}"
+        )
+    
     sequence = create_stimulus_sequence(
         colors=colors,
         number_of_stimuli=int(config["experiment"]["number_of_stimuli"]),
