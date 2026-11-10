@@ -6,6 +6,7 @@ import csv
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TextIO
+from ps_eeg.timing.clock import UnixClock
 
 
 class EventLogger:
@@ -15,6 +16,7 @@ class EventLogger:
         "unix_timestamp_ns",
         "unix_timestamp_seconds",
         "timestamp_utc",
+        "timestamp_local",
         "event",
         "sequence_index",
         "color_name",
@@ -49,10 +51,10 @@ class EventLogger:
         """Append one event row and flush it to disk."""
         self._writer.writerow({
             "unix_timestamp_ns": unix_timestamp_ns,
-            "unix_timestamp_seconds": unix_timestamp_ns / 1_000_000_000,
             "timestamp_utc": datetime.fromtimestamp(
                 unix_timestamp_ns / 1_000_000_000, tz=timezone.utc
             ).isoformat(),
+            "timestamp_local": UnixClock.to_german_time(unix_timestamp_ns),
             "event": event,
             "sequence_index": sequence_index,
             "color_name": color_name,
