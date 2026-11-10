@@ -1,0 +1,33 @@
+
+experiment:
+  name: "color_switch_test"
+  mode: "automatic"  # "automatic" or "manual"
+  number_of_stimuli: 30
+  random_seed: null  # null = new random sequence
+
+display:
+  fullscreen: true
+  background_color: "#000000"
+
+stimuli:
+  colors:
+    - name: "red"
+      hex: "#FF0000"
+
+    - name: "green"
+      hex: "#00FF00"
+
+    - name: "blue"
+      hex: "#0000FF"
+
+    - name: "yellow"
+      hex: "#FFFF00"
+
+  interval_seconds: 1.5
+
+controls:
+  next_key: "return"
+  exit_key: "escape"
+
+storage:
+  output_directory: "data/raw"
