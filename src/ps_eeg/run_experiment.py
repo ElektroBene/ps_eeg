@@ -8,7 +8,7 @@ from pathlib import Path
 import yaml
 
 from ps_eeg.experiment.engine import ExperimentEngine
-from ps_eeg.experiment.randomization import create_stimulus_sequence
+from ps_eeg.experiment.randomization import create_stimulus_sequence, generate_stimulus_durations
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -47,10 +47,21 @@ def main() -> None:
             f"Target color '{target_color}' is not configured. "
             f"Available colors: {color_names}"
         )
-    
+
+    # randomize colors
     sequence = create_stimulus_sequence(
         colors=colors,
         number_of_stimuli=int(config["experiment"]["number_of_stimuli"]),
+        seed=config["experiment"].get("random_seed"),
+    )
+
+    # randomize durations
+    duration_config = config["experiment"]["stimulus_duration"]
+
+    durations = generate_stimulus_durations(
+        number_of_stimuli=len(sequence),
+        min_seconds=float(duration_config["min_seconds"]),
+        max_seconds=float(duration_config["max_seconds"]),
         seed=config["experiment"].get("random_seed"),
     )
 
@@ -58,7 +69,8 @@ def main() -> None:
     if not output_dir.is_absolute():
         config["logging"]["output_directory"] = PROJECT_ROOT / output_dir
 
-    log_path = ExperimentEngine(config, sequence).run()
+    # start experiment
+    log_path = ExperimentEngine(config, sequence, durations).run()
     print(f"Experiment log written to: {log_path}")
 
 

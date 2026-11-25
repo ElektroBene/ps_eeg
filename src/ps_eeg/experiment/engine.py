@@ -40,9 +40,15 @@ def hex_to_psychopy_rgb(hex_color: str) -> tuple[float, float, float]:
 class ExperimentEngine:
     """Run a fixed-duration sequence of full-screen color stimuli."""
 
-    def __init__(self, config: dict[str, Any], sequence: list[dict[str, str]]):
+    def __init__(
+        self,
+        config: dict[str, Any],
+        sequence: list[dict[str, str]],
+        durations: list[float],
+    ):
         self.config = config
         self.sequence = sequence
+        self.durations = durations
 
     def run(self) -> Path:
         """Present the sequence and return the path to its event log.
@@ -83,7 +89,11 @@ class ExperimentEngine:
                 response_target_color=experiment["response_target_color"],
             )
 
-            for index, color in enumerate(self.sequence, start=1):
+            # stimulus loop
+            for index, (color, duration) in enumerate(
+                zip(self.sequence, self.durations),
+                start=1,
+            ):
                 stimulus = visual.Rect(
                     win=window,
                     width=window.size[0],
@@ -109,9 +119,7 @@ class ExperimentEngine:
 
                 # Use PsychoPy's monotonic clock for duration scheduling.
                 onset_time = experiment_clock.getTime()
-                while experiment_clock.getTime() - onset_time < float(
-                    experiment["stimulus_duration_seconds"]
-                ):
+                while experiment_clock.getTime() - onset_time < duration:
                     key_events = event.getKeys(timeStamped=True)
 
                     # protocol key presses

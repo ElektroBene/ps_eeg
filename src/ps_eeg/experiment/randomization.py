@@ -54,3 +54,27 @@ def create_stimulus_sequence(
                       if not sequence or color["name"] != sequence[-1]["name"]]
         sequence.append(dict(rng.choice(candidates)))
     return sequence
+
+def generate_stimulus_durations(
+    number_of_stimuli: int,
+    min_seconds: float,
+    max_seconds: float,
+    seed: int | None = None,
+) -> list[float]:
+    """Generate uniformly distributed stimulus durations."""
+
+    if number_of_stimuli < 1:
+        raise ValueError("Number of stimuli must be at least 1.")
+
+    if min_seconds <= 0:
+        raise ValueError("Minimum duration must be greater than 0.")
+
+    if max_seconds < min_seconds:
+        raise ValueError("Maximum duration must be >= minimum duration.")
+
+    rng = random.Random(seed)
+
+    return [
+        rng.uniform(min_seconds, max_seconds)
+        for _ in range(number_of_stimuli)
+    ]
