@@ -61,6 +61,7 @@ class ExperimentEngine:
         display = self.config["display"]
         experiment = self.config["experiment"]
         logging = self.config["logging"]
+        target_colors = experiment["response_target_colors"]
 
         logger = EventLogger(logging["output_directory"])
         window = None
@@ -86,7 +87,7 @@ class ExperimentEngine:
             logger.log_event(
                 unix_timestamp_ns=UnixClock.now_ns(),
                 event="experiment_start",
-                response_target_color=experiment["response_target_color"],
+                response_target_color=";".join(target_colors),
             )
 
             # stimulus loop
@@ -137,12 +138,12 @@ class ExperimentEngine:
                                 color_name=color["name"],
                                 color_hex=color["hex"],
                                 key=key_name,
-                                response_target_color=experiment["response_target_color"],
+                                response_target_color=";".join(target_colors),
                             )
                             return logger.path
 
                         if key_name == "space":
-                            is_target = color["name"] == experiment["response_target_color"]
+                            is_target = color["name"] in target_colors
 
                             logger.log_event(
                                 unix_timestamp_ns=key_timestamp_ns,
@@ -151,9 +152,11 @@ class ExperimentEngine:
                                 color_name=color["name"],
                                 color_hex=color["hex"],
                                 key="space",
-                                response_target_color=experiment["response_target_color"],
+                                response_target_color=";".join(target_colors),
                                 response_is_target=is_target,
                             )
+
+
                     core.wait(0.001)
 
             logger.log_event(

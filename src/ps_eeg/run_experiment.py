@@ -41,10 +41,19 @@ def main() -> None:
     config = load_config(args.config)
     colors = config["stimuli"]["colors"]
     color_names = [color["name"] for color in colors]
-    target_color = config["experiment"]["response_target_color"]
-    if target_color not in color_names:
+
+    # load target colors
+    target_colors = config["experiment"]["response_target_colors"]
+    # Validate that at least one target color is configured.
+    if not target_colors:
         raise ValueError(
-            f"Target color '{target_color}' is not configured. "
+            "At least one response target color must be configured."
+        )
+    # Validate that all target colors exist in the stimulus configuration.
+    invalid_targets = set(target_colors) - set(color_names)
+    if invalid_targets:
+        raise ValueError(
+            f"Target colors {sorted(invalid_targets)} are not configured. "
             f"Available colors: {color_names}"
         )
 

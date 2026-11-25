@@ -1,12 +1,14 @@
 experiment:
   name: "PEM3 Color Stimulus Experiment"
-  number_of_stimuli: 30
+  number_of_stimuli: 50
   stimulus_duration:
     min_seconds: 3.0
     max_seconds: 5.0
   random_seed: null  # null creates a new random sequence for each run
   # Space-bar responses are evaluated against this color.
-  response_target_color: "white"
+  response_target_colors:
+    - "white"
+    - "red"
 
 display:
   fullscreen: true
@@ -19,6 +21,8 @@ stimuli:
       hex: "#FFFFFF"
     - name: "black"
       hex: "#000000"
+    - name: "red"
+      hex: "#FF0000"
 
 logging:
   output_directory: "data/events"
