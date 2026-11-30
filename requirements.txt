@@ -1,2 +1,7 @@
 psychopy
 PyYAML
+numpy
+pandas
+matplotlib
+scipy
+jupyter
