@@ -14,12 +14,12 @@ src/ps_eeg/
     acquisition/           Muse-recording (CSV, LSL, OSC) + device_config.yaml
   experiments/             one directory per experiment: stimulus-scripts + config.yaml
     visual_stimuli/        colors (b/w, colored, reaction to color change) and road signs
-    eyes_open_closed/      relaxation state EC/EO and blinking
+    eyes_open_closed/      relaxation state EC/EO and blinking (video recording with frame timestamps, macOS)
   analysis/                reusable analysis functions
 analysis/                  analysis notebooks
 assets/images/             images for stimuli (road signs)
 tests/                     unit-tests
-data/                      measurement data
+data/                      measurement data (git-ignored): data/events/<date>/, data/video/<date>/
 ```
 
 Neuer Versuch: Ordner unter `src/ps_eeg/experiments/` mit `__init__.py`, Skript und `config.yaml` anlegen und den gemeinsamen Code aus `ps_eeg.common` importieren.
@@ -36,4 +36,5 @@ Neuer Versuch: Ordner unter `src/ps_eeg/experiments/` mit `__init__.py`, Skript 
 - react to target stimulus with `space` key
 - leave fullscreen with `esc` key
 - find results in `data/events` directory
+- EC/EO video recording: `python -m ps_eeg.experiments.eyes_open_closed.record_video` (see `src/ps_eeg/experiments/eyes_open_closed/README.md`)
 - run tests: `python -m pytest tests`

@@ -4,4 +4,4 @@ numpy
 pandas
 matplotlib
 scipy
-jupyter
+jupyteropencv-python
