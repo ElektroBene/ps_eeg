@@ -27,11 +27,11 @@ Neuer Versuch: Ordner unter `src/ps_eeg/experiments/` mit `__init__.py`, Skript 
 ## requirements
 - Python 3.11
 
-## run
+## run in external terminal
 - start Python environment
 - install dependencies: `python -m pip install -r requirements.txt`
 - install project: `python -m pip install -e .`
-- run experiment (in external native terminal, *do not* run in embedded terminal e.g. VS Code terminal): `python -m ps_eeg.experiments.visual_stimuli` (der alte Aufruf `python -m ps_eeg.run_experiment` funktioniert weiterhin)
+- run experiment (in external native terminal, *do not* run in embedded terminal e.g. VS Code terminal): `python -m ps_eeg.experiments.visual_stimuli`
 - configure in `src/ps_eeg/experiments/visual_stimuli/config.yaml` (mode `color` or `image`, target stimuli, output directory)
 - react to target stimulus with `space` key
 - leave fullscreen with `esc` key
