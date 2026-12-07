@@ -7,52 +7,52 @@ from collections.abc import Sequence
 
 
 def create_stimulus_sequence(
-    colors: Sequence[dict[str, str]],
+    stimuli: Sequence[dict[str, str | bool]],
     number_of_stimuli: int,
     seed: int | None = None,
-) -> list[dict[str, str]]:
+) -> list[dict[str, str | bool]]:
     """Create a randomized sequence without adjacent repetitions.
 
-    With exactly two colors, the sequence alternates between them. With more
-    than two colors, each next color is selected randomly from all colors
-    except the previously selected color.
-
-    Args:
-        colors: Color definitions containing at least ``name`` and ``hex``.
-        number_of_stimuli: Number of stimulus presentations to generate.
-        seed: Optional random seed for reproducible sequences.
-
-    Returns:
-        A list of color definitions in presentation order.
-
-    Raises:
-        ValueError: If the configuration is invalid.
+    With exactly two stimuli, the sequence alternates between them. With more
+    than two stimuli, each next stimulus is selected randomly from all
+    stimuli except the previously selected one.
     """
-    if not colors:
-        raise ValueError("At least one color must be configured.")
+    if not stimuli:
+        raise ValueError("At least one stimulus must be configured.")
+
     if number_of_stimuli < 1:
         raise ValueError("number_of_stimuli must be at least 1.")
-    if any("name" not in color or "hex" not in color for color in colors):
-        raise ValueError("Every color requires 'name' and 'hex' fields.")
+
+    required_fields = {"id", "type", "name", "value", "is_target"}
+    if any(not required_fields.issubset(stimulus) for stimulus in stimuli):
+        raise ValueError(
+            "Every stimulus requires 'id', 'type', 'name', 'value' "
+            "and 'is_target' fields."
+        )
 
     rng = random.Random(seed)
 
-    if len(colors) == 1:
-        return [dict(colors[0]) for _ in range(number_of_stimuli)]
+    if len(stimuli) == 1:
+        return [dict(stimuli[0]) for _ in range(number_of_stimuli)]
 
-    if len(colors) == 2:
-        first = rng.choice(list(colors))
-        second = colors[1] if first is colors[0] else colors[0]
+    if len(stimuli) == 2:
+        first = rng.choice(list(stimuli))
+        second = stimuli[1] if first is stimuli[0] else stimuli[0]
         return [
             dict(first if index % 2 == 0 else second)
             for index in range(number_of_stimuli)
         ]
 
-    sequence: list[dict[str, str]] = []
+    sequence: list[dict[str, str | bool]] = []
+
     for _ in range(number_of_stimuli):
-        candidates = [color for color in colors
-                      if not sequence or color["name"] != sequence[-1]["name"]]
+        candidates = [
+            stimulus
+            for stimulus in stimuli
+            if not sequence or stimulus["id"] != sequence[-1]["id"]
+        ]
         sequence.append(dict(rng.choice(candidates)))
+
     return sequence
 
 def generate_stimulus_durations(

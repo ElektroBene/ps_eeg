@@ -39,30 +39,103 @@ def main() -> None:
     args = parser.parse_args()
 
     config = load_config(args.config)
-    colors = config["stimuli"]["colors"]
-    color_names = [color["name"] for color in colors]
+    
+    # Select experiment mode.
+    experiment = config["experiment"]
+    mode = experiment.get("mode")
 
-    # load target colors
-    target_colors = config["experiment"]["response_target_colors"]
-    # Validate that at least one target color is configured.
-    if not target_colors:
+    if mode not in {"color", "image"}:
         raise ValueError(
-            "At least one response target color must be configured."
+            f"Invalid experiment mode: {mode!r}. "
+            "Allowed modes are 'color' and 'image'."
         )
-    # Validate that all target colors exist in the stimulus configuration.
-    invalid_targets = set(target_colors) - set(color_names)
+
+    # Select stimulus definitions and target stimuli.
+    if mode == "color":
+        stimulus_definitions = config["stimuli"].get("colors")
+        target_stimuli = experiment.get("response_target_colors")
+
+        if not stimulus_definitions:
+            raise ValueError(
+                "No colors configured for color mode."
+            )
+
+        if not target_stimuli:
+            raise ValueError(
+                "At least one response target color must be configured."
+            )
+
+        stimuli = [
+            {
+                "id": color["name"],
+                "type": "color",
+                "name": color["name"],
+                "value": color["hex"],
+                "is_target": color["name"] in target_stimuli,
+            }
+            for color in stimulus_definitions
+        ]
+
+    else:
+        stimulus_definitions = config["stimuli"].get("images")
+        target_stimuli = experiment.get("response_target_images")
+
+        if not stimulus_definitions:
+            raise ValueError(
+                "No images configured for image mode."
+            )
+
+        if not target_stimuli:
+            raise ValueError(
+                "At least one response target image must be configured."
+            )
+
+        stimuli = []
+
+        for image in stimulus_definitions:
+            image_path = Path(image["path"])
+
+            if not image_path.is_absolute():
+                image_path = PROJECT_ROOT / image_path
+
+            if not image_path.is_file():
+                raise FileNotFoundError(
+                    f"Image file does not exist: {image_path}"
+                )
+
+            stimuli.append(
+                {
+                    "id": image["name"],
+                    "type": "image",
+                    "name": image["name"],
+                    "value": str(image_path),
+                    "is_target": image["name"] in target_stimuli,
+                }
+            )
+
+    # Validate target definitions.
+    stimulus_ids = [stimulus["id"] for stimulus in stimuli]
+
+    if len(stimulus_ids) != len(set(stimulus_ids)):
+        raise ValueError(
+            "Stimulus IDs must be unique within the selected mode."
+        )
+
+    invalid_targets = set(target_stimuli) - set(stimulus_ids)
+
     if invalid_targets:
         raise ValueError(
-            f"Target colors {sorted(invalid_targets)} are not configured. "
-            f"Available colors: {color_names}"
+            f"Target stimuli {sorted(invalid_targets)} are not configured. "
+            f"Available stimuli: {stimulus_ids}"
         )
 
-    # randomize colors
+    # Generate randomized stimulus sequence.
     sequence = create_stimulus_sequence(
-        colors=colors,
-        number_of_stimuli=int(config["experiment"]["number_of_stimuli"]),
-        seed=config["experiment"].get("random_seed"),
+        stimuli=stimuli,
+        number_of_stimuli=int(experiment["number_of_stimuli"]),
+        seed=experiment.get("random_seed"),
     )
+
 
     # randomize durations
     duration_config = config["experiment"]["stimulus_duration"]

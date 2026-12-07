@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 
 from psychopy import core, event, visual
-from psychopy.visual.rect import Rect
 
 from ps_eeg.storage.event_logger import EventLogger
 from ps_eeg.timing.clock import UnixClock
@@ -43,7 +42,7 @@ class ExperimentEngine:
     def __init__(
         self,
         config: dict[str, Any],
-        sequence: list[dict[str, str]],
+        sequence: list[dict[str, str | bool]],
         durations: list[float],
     ):
         self.config = config
@@ -61,7 +60,39 @@ class ExperimentEngine:
         display = self.config["display"]
         experiment = self.config["experiment"]
         logging = self.config["logging"]
-        target_colors = experiment["response_target_colors"]
+        # color vs. image mode
+        mode = experiment["mode"]
+        if mode == "color":
+            target_stimuli = experiment["response_target_colors"]
+        elif mode == "image":
+            target_stimuli = experiment["response_target_images"]
+        else:
+            raise ValueError(f"Unsupported experiment mode: {mode!r}")
+        target_ids_string = ";".join(target_stimuli)
+        # check durations
+        if len(self.sequence) != len(self.durations):
+            raise ValueError(
+                "Stimulus sequence and duration list must have equal lengths."
+            )
+
+        if not self.sequence:
+            raise ValueError("Stimulus sequence must not be empty.")
+
+        for stimulus_data in self.sequence:
+            if stimulus_data["type"] != mode:
+                raise ValueError(
+                    f"Stimulus type {stimulus_data['type']!r} "
+                    f"does not match experiment mode {mode!r}."
+                )
+
+            if mode == "color":
+                hex_to_psychopy_rgb(str(stimulus_data["value"]))
+
+            elif mode == "image":
+                if not Path(str(stimulus_data["value"])).is_file():
+                    raise FileNotFoundError(
+                        f"Image file does not exist: {stimulus_data['value']}"
+                    )
 
         logger = EventLogger(logging["output_directory"])
         window = None
@@ -87,77 +118,119 @@ class ExperimentEngine:
             logger.log_event(
                 unix_timestamp_ns=UnixClock.now_ns(),
                 event="experiment_start",
-                response_target_color=";".join(target_colors),
+                response_target_ids=target_ids_string,
             )
 
-            # stimulus loop
-            for index, (color, duration) in enumerate(
+            
+            # Stimulus loop
+            for index, (stimulus_data, duration) in enumerate(
                 zip(self.sequence, self.durations),
                 start=1,
             ):
-                stimulus = visual.Rect(
-                    win=window,
-                    width=window.size[0],
-                    height=window.size[1],
-                    fillColor=hex_to_psychopy_rgb(color["hex"]),
-                    lineColor=hex_to_psychopy_rgb(color["hex"]),
-                    colorSpace="rgb",
-                )
+                stimulus_type = stimulus_data["type"]
+                stimulus_value = str(stimulus_data["value"])
+                stimulus_name = str(stimulus_data["name"])
+
+                # Create the appropriate PsychoPy stimulus.
+                if stimulus_type == "color":
+                    stimulus_rgb = hex_to_psychopy_rgb(stimulus_value)
+
+                    stimulus = visual.Rect(
+                        win=window,
+                        width=window.size[0],
+                        height=window.size[1],
+                        fillColor=stimulus_rgb,
+                        lineColor=stimulus_rgb,
+                        colorSpace="rgb",
+                    )
+
+                elif stimulus_type == "image":
+                    # Use the same square display size for every image.
+                    image_size = min(window.size) * 0.3
+
+                    stimulus = visual.ImageStim(
+                        win=window,
+                        image=stimulus_value,
+                        units="pix",
+                        pos=(0, 0),
+                        size=(image_size, image_size),
+                        interpolate=True,
+                    )
+
+                else:
+                    raise ValueError(
+                        f"Unsupported stimulus type: {stimulus_type!r}"
+                    )
+
                 stimulus.draw()
 
-                # Capture the wall-clock timestamp immediately after the
-                # display flip that presents this stimulus.
+                # Preserve the existing event logger structure.
+                log_color_hex = (
+                    stimulus_value if stimulus_type == "color" else ""
+                )
+
                 window.callOnFlip(
-                    lambda stimulus_index=index, stimulus_color=dict(color): logger.log_event(
+                    lambda stimulus_index=index,
+                    current_stimulus=dict(stimulus_data): logger.log_event(
                         unix_timestamp_ns=UnixClock.now_ns(),
                         event="stimulus_onset",
                         sequence_index=stimulus_index,
-                        color_name=stimulus_color["name"],
-                        color_hex=stimulus_color["hex"],
+                        stimulus_id=str(current_stimulus["id"]),
+                        stimulus_type=str(current_stimulus["type"]),
+                        stimulus_name=str(current_stimulus["name"]),
+                        stimulus_value=str(current_stimulus["value"]),
+                        stimulus_duration_seconds=float(duration),
                     )
                 )
+
                 window.flip()
 
                 # Use PsychoPy's monotonic clock for duration scheduling.
                 onset_time = experiment_clock.getTime()
+
                 while experiment_clock.getTime() - onset_time < duration:
                     key_events = event.getKeys(timeStamped=True)
 
-                    # protocol key presses
                     for key_name, key_time in key_events:
                         key_timestamp_ns = (
                             unix_clock_offset_ns
                             + int(float(key_time) * 1_000_000_000)
                         )
 
+                        # stop program
                         if key_name == "escape":
                             logger.log_event(
                                 unix_timestamp_ns=key_timestamp_ns,
                                 event="experiment_aborted",
                                 sequence_index=index,
-                                color_name=color["name"],
-                                color_hex=color["hex"],
+                                stimulus_id=str(stimulus_data["id"]),
+                                stimulus_type=str(stimulus_data["type"]),
+                                stimulus_name=str(stimulus_data["name"]),
+                                stimulus_value=str(stimulus_data["value"]),
+                                stimulus_duration_seconds=float(duration),
                                 key=key_name,
-                                response_target_color=";".join(target_colors),
+                                response_target_ids=target_ids_string,
                             )
                             return logger.path
 
+                        # register key press
                         if key_name == "space":
-                            is_target = color["name"] in target_colors
-
                             logger.log_event(
                                 unix_timestamp_ns=key_timestamp_ns,
                                 event="key_press",
                                 sequence_index=index,
-                                color_name=color["name"],
-                                color_hex=color["hex"],
+                                stimulus_id=str(stimulus_data["id"]),
+                                stimulus_type=str(stimulus_data["type"]),
+                                stimulus_name=str(stimulus_data["name"]),
+                                stimulus_value=str(stimulus_data["value"]),
+                                stimulus_duration_seconds=float(duration),
                                 key="space",
-                                response_target_color=";".join(target_colors),
-                                response_is_target=is_target,
+                                response_target_ids=target_ids_string,
+                                response_is_target=bool(stimulus_data["is_target"]),
                             )
 
-
                     core.wait(0.001)
+
 
             logger.log_event(
                 unix_timestamp_ns=UnixClock.now_ns(),

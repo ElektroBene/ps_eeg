@@ -1,19 +1,22 @@
 experiment:
-  name: "PEM3 Color Stimulus Experiment"
+  name: "Project Seminar - Color Stimulus Experiment"
+  mode: "image" # allowed: color, image
+
   number_of_stimuli: 50
   stimulus_duration:
     min_seconds: 3.0
     max_seconds: 5.0
   random_seed: null  # null creates a new random sequence for each run
-  # Space-bar responses are evaluated against this color.
+  # Space-bar responses are evaluated against this color/image
   response_target_colors:
     - "white"
-    - "red"
+  response_target_images:
+    - "stop_sign"
 
 display:
   fullscreen: true
   screen_number: 0
-  background_color: "#000000"
+  background_color: "#FFFFFF"
 
 stimuli:
   colors:
@@ -21,8 +24,16 @@ stimuli:
       hex: "#FFFFFF"
     - name: "black"
       hex: "#000000"
-    - name: "red"
-      hex: "#FF0000"
+  
+  images:
+    - name: "stop_sign"
+      path: "assets/images/stop.png"
+    - name: "ampel_gruen"
+      path: "assets/images/ampel_gruen.jpg"
+    - name: "vorfahrt"
+      path: "assets/images/vorfahrt.jpg"
+    - name: "ampel_rot"
+      path: "assets/images/ampel_rot.jpg"
 
 logging:
-  output_directory: "data/events"
+  output_directory: "data/events/2026-11-30"
