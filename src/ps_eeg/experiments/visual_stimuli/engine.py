@@ -7,8 +7,8 @@ from typing import Any
 
 from psychopy import core, event, visual
 
-from ps_eeg.storage.event_logger import EventLogger
-from ps_eeg.timing.clock import UnixClock
+from ps_eeg.common.storage.event_logger import EventLogger
+from ps_eeg.common.timing.clock import UnixClock
 
 
 def hex_to_psychopy_rgb(hex_color: str) -> tuple[float, float, float]:

@@ -11,6 +11,8 @@ manual stimulus advancement. Those functions are intentionally deferred.
 
 ## 2. Architecture
 
+Repository layout (shared code vs. per-experiment code) is described in `README.md`.
+
 The code separates four responsibilities:
 
 1. **Entry point and configuration** — `run_experiment.py` loads YAML and
@@ -25,7 +27,7 @@ randomization or CSV formatting itself.
 
 ## 3. Files and responsibilities
 
-### `config/experiment_config.yaml`
+### `src/ps_eeg/experiments/visual_stimuli/config.yaml`
 
 Human-editable experiment parameters:
 
@@ -37,7 +39,7 @@ Human-editable experiment parameters:
 - `stimuli.colors`: named colors represented as six-digit hexadecimal values.
 - `logging.output_directory`: directory for per-run event logs.
 
-### `src/pem3/run_experiment.py`
+### `src/ps_eeg/experiments/visual_stimuli/run_experiment.py`
 
 Command-line entry point.
 
@@ -48,16 +50,16 @@ Command-line entry point.
 Run from the project root with:
 
 ```bash
-python -m pem3.run_experiment
+python -m ps_eeg.experiments.visual_stimuli
 ```
 
 Or provide another configuration:
 
 ```bash
-python -m pem3.run_experiment --config config/experiment_config.yaml
+python -m ps_eeg.experiments.visual_stimuli --config src/ps_eeg/experiments/visual_stimuli/config.yaml
 ```
 
-### `src/pem3/experiment/randomization.py`
+### `src/ps_eeg/experiments/visual_stimuli/randomization.py`
 
 - `create_stimulus_sequence(colors, number_of_stimuli, seed)`: creates the
   presentation sequence.
@@ -66,7 +68,7 @@ python -m pem3.run_experiment --config config/experiment_config.yaml
 - Three or more colors are selected randomly without immediate repetitions.
 - Supplying a seed makes the sequence reproducible.
 
-### `src/pem3/experiment/engine.py`
+### `src/ps_eeg/experiments/visual_stimuli/engine.py`
 
 - `hex_to_psychopy_rgb(hex_color)`: converts HTML hex colors to PsychoPy's
   normalized RGB range `[-1, 1]`.
@@ -80,7 +82,7 @@ in that callback. This is a software timestamp, not a measurement of emitted
 light. For precise physical onset validation, use a photodiode and suitable
 acquisition hardware.
 
-### `src/pem3/timing/clock.py`
+### `src/ps_eeg/common/timing/clock.py`
 
 - `UnixClock.now_ns()`: returns Unix time in nanoseconds.
 - `UnixClock.now_seconds()`: returns Unix time in seconds.
@@ -89,7 +91,7 @@ Unix wall-clock time is useful for cross-system alignment. It can be adjusted
 by the operating system, so it should not be used to measure stimulus duration.
 PsychoPy's clock is used for duration scheduling.
 
-### `src/pem3/storage/event_logger.py`
+### `src/ps_eeg/common/storage/event_logger.py`
 
 - `EventLogger(output_directory)`: creates a new CSV file for each run.
 - `log_event(...)`: appends one event and flushes it to disk.
@@ -123,7 +125,7 @@ Use the project's Python 3.11 virtual environment:
 ```bash
 source .venv/bin/activate
 python -m pip install -e .
-python -m pem3.run_experiment
+python -m ps_eeg.experiments.visual_stimuli
 ```
 
 Press **Escape** to abort the experiment. The log file is closed when the

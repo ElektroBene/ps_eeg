@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TextIO
 
-from ps_eeg.timing.clock import UnixClock
+from ps_eeg.common.timing.clock import UnixClock
 
 
 class EventLogger:

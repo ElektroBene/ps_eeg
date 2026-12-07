@@ -1,1 +1,1 @@
-"""PEM3 experimental stimulus presentation package."""
+"""PS EEG: Stimulus-Präsentation, Datenaufnahme und Auswertung mit dem Muse S Athena."""
