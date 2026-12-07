@@ -51,3 +51,24 @@ def test_lowpass_removes_50hz():
     filtered = lowpass_zero_phase(signal, fs, cutoff_hz=40.0, order=10)
     middle = slice(256, -256)
     assert np.allclose(filtered[middle], np.sin(2 * np.pi * 10 * t)[middle], atol=0.05)
+
+
+def test_event_logger_day_folder_and_numbering(tmp_path):
+    import re
+
+    from ps_eeg.common.storage.event_logger import EventLogger
+
+    paths = []
+    for _ in range(3):
+        with EventLogger(tmp_path) as logger:
+            paths.append(logger.path)
+
+    pattern = re.compile(
+        r"^experiment_(\d{2})_(\d{4}-\d{2}-\d{2})_\d{2}-\d{2}-\d{2}_\d{6}Z\.csv$"
+    )
+    for expected_number, path in enumerate(paths, start=1):
+        match = pattern.match(path.name)
+        assert match, path.name
+        assert int(match.group(1)) == expected_number
+        assert path.parent.name == match.group(2)
+        assert path.parent.parent == tmp_path

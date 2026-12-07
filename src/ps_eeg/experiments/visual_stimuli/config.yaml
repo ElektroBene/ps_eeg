@@ -36,4 +36,4 @@ stimuli:
       path: "assets/images/ampel_rot.jpg"
 
 logging:
-  output_directory: "data/events/2026-11-30"
+  output_directory: "data/events"  # Tagesordner YYYY-MM-DD wird automatisch angelegt
