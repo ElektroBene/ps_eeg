@@ -1,0 +1,33 @@
+# Videoaufnahme für den Ruhezustands-Versuch (EC/EO, Blinzeln).
+# Der Wechselzeitpunkt Augen auf/zu wird später im Video bestimmt und über
+# die Frame-Zeitstempel (Unix-Zeit, gleiche Uhr wie die Event-Logs) dem EEG zugeordnet.
+
+camera:
+  index: 0            # Kameraindex, mit list_cameras ermitteln (z. B. iPhone per Continuity)
+  width: 640          # 1280
+  height: 480         # 720
+  fps: 240            # 60; tatsächliche Rate mit camera_benchmark prüfen
+
+video:
+  codec: "avc1"       # H.264 für MP4
+  window_title: "EEG Experiment - Camera"
+
+logging:
+  # Tagesordner YYYY-MM-DD wird automatisch angelegt (per .gitignore ausgeschlossen)
+  output_directory: "data/video"
+
+benchmark:
+  warmup_seconds: 2
+  test_duration_seconds: 6
+  # (Breite, Höhe, angefragte FPS)
+  configurations:
+    - [1280, 720, 30]
+    - [1280, 720, 60]
+    - [640, 480, 30]
+    - [640, 480, 60]
+    - [640, 480, 120]
+    - [640, 480, 240]
+    - [320, 240, 30]
+    - [320, 240, 60]
+    - [320, 240, 120]
+    - [320, 240, 240]

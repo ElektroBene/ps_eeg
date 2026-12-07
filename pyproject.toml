@@ -15,6 +15,10 @@ dependencies = [
     "scipy",
 ]
 
+[project.optional-dependencies]
+# Videoaufnahme für den EC/EO-Versuch
+video = ["opencv-python"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

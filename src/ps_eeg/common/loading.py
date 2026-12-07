@@ -99,3 +99,24 @@ def estimate_sampling_rate(time_unix: pd.Series) -> float:
     """Estimate the sampling rate (Hz) from the median timestamp difference."""
     dt = time_unix.diff().dropna()
     return 1.0 / dt.median()
+
+
+def load_video_frames(path: str | Path) -> pd.DataFrame:
+    """Load a frame timestamp CSV from the video recording (EC/EO experiment).
+
+    Returns ``frame_index`` and ``time_unix`` (Unix time in s). Supports the
+    current format (``frame_index``, ``unix_timestamp_ns``) and the older one
+    (``Frame``, ``Unix_Time_ms``).
+    """
+    frames = pd.read_csv(path)
+
+    if "unix_timestamp_ns" in frames.columns:
+        time_unix = pd.to_numeric(frames["unix_timestamp_ns"], errors="coerce") / 1e9
+        frame_index = frames["frame_index"]
+    elif "Unix_Time_ms" in frames.columns:
+        time_unix = pd.to_numeric(frames["Unix_Time_ms"], errors="coerce") / 1e3
+        frame_index = frames["Frame"]
+    else:
+        raise ValueError("Keine unterstützte Frame-Zeitspalte gefunden.")
+
+    return pd.DataFrame({"frame_index": frame_index, "time_unix": time_unix})
