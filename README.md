@@ -1,27 +1,25 @@
 # ps_eeg
 Repository for project seminar for measuring reaction time of brain waves to visual stimuli with Muse S Athena headband.
 
-## Struktur
-
-Ein Repo für alle Versuche: Messkette (Muse-Stream, Timestamps, Event-Logs, CSV-Format) und Auswertung sind gemeinsam, nur Stimulus-Skript und Config unterscheiden sich je Versuch.
+## structure
 
 ```
 src/ps_eeg/
-  common/                  gemeinsam für alle Versuche
-    config.py              Projektpfade (PROJECT_ROOT, data/events), YAML laden
-    loading.py             Event-Logs und Muse-EEG-CSV laden, Abtastrate schätzen
-    filters.py             Tiefpass (Butterworth, nullphasig)
-    timing/                Unix-Zeitstempel, Synchronisation
-    storage/               EventLogger (eine CSV pro Durchlauf)
-    acquisition/           Muse-Aufnahme (CSV, LSL, OSC) + device_config.yaml
-  experiments/             ein Ordner pro Versuch: Stimulus-Skript + config.yaml
-    visual_stimuli/        Farben (s/w, bunt, Reaktion auf Farbe) und Straßenschilder
-    eyes_open_closed/      Ruhezustand EC/EO und Blinzeln (Skripte folgen)
-  analysis/                wiederverwendbare Auswertungsfunktionen
-analysis/                  Auswertungs-Notebooks
-assets/images/             Bilder für Stimuli (Straßenschilder, Ampeln)
-tests/                     Unit-Tests
-data/                      Messdaten, per .gitignore ausgeschlossen (z. B. data/events/<datum>/)
+  common/                  
+    config.py              project paths (PROJECT_ROOT, data/events), load yaml
+    loading.py             load event-logs and muse-eeg-csv, estimate sampling rate
+    filters.py             low pass (butterworth, nullphasig)
+    timing/                Unix-timestamps, synchronisation
+    storage/               EventLogger (one CSV per program start)
+    acquisition/           Muse-recording (CSV, LSL, OSC) + device_config.yaml
+  experiments/             one directory per experiment: stimulus-scripts + config.yaml
+    visual_stimuli/        colors (b/w, colored, reaction to color change) and road signs
+    eyes_open_closed/      relaxation state EC/EO and blinking
+  analysis/                reusable analysis functions
+analysis/                  analysis notebooks
+assets/images/             images for stimuli (road signs)
+tests/                     unit-tests
+data/                      measurement data
 ```
 
 Neuer Versuch: Ordner unter `src/ps_eeg/experiments/` mit `__init__.py`, Skript und `config.yaml` anlegen und den gemeinsamen Code aus `ps_eeg.common` importieren.
