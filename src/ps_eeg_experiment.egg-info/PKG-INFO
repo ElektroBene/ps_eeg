@@ -1,7 +1,0 @@
-Metadata-Version: 2.4
-Name: ps_eeg-experiment
-Version: 0.1.0
-Summary: Experimental stimulus presentation and data acquisition.
-Requires-Python: >=3.10
-Requires-Dist: psychopy
-Requires-Dist: PyYAML

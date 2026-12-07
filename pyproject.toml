@@ -5,12 +5,18 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ps_eeg-experiment"
 version = "0.1.0"
-description = "Experimental stimulus presentation and data acquisition."
+description = "Stimulus presentation, data acquisition and analysis for Muse S Athena EEG experiments."
 requires-python = ">=3.10"
 dependencies = [
     "psychopy",
-    "PyYAML"
+    "PyYAML",
+    "numpy",
+    "pandas",
+    "scipy",
 ]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"ps_eeg" = ["**/*.yaml", "**/*.md"]
