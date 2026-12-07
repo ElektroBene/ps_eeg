@@ -31,10 +31,11 @@ Neuer Versuch: Ordner unter `src/ps_eeg/experiments/` mit `__init__.py`, Skript 
 - start Python environment
 - install dependencies: `python -m pip install -r requirements.txt`
 - install project: `python -m pip install -e .`
-- run experiment (in external native terminal, *do not* run in embedded terminal e.g. VS Code terminal): `python -m ps_eeg.experiments.visual_stimuli`
+- run experiments (in external native terminal, *do not* run in embedded terminal e.g. VS Code terminal):
+  - experiment 1: `python -m ps_eeg.experiments.visual_stimuli`
+  - experiment 2: `python -m ps_eeg.experiments.eyes_open_closed.record_video` (see `src/ps_eeg/experiments/eyes_open_closed/README.md`)
 - configure in `src/ps_eeg/experiments/visual_stimuli/config.yaml` (mode `color` or `image`, target stimuli, output directory)
 - react to target stimulus with `space` key
 - leave fullscreen with `esc` key
 - find results in `data/events` directory
-- EC/EO video recording: `python -m ps_eeg.experiments.eyes_open_closed.record_video` (see `src/ps_eeg/experiments/eyes_open_closed/README.md`)
 - run tests: `python -m pytest tests`
