@@ -37,7 +37,7 @@ Human-editable experiment parameters:
   produces a new pseudo-random sequence on each run.
 - `display`: fullscreen mode, monitor index, and background color.
 - `stimuli.colors`: named colors represented as six-digit hexadecimal values.
-- `logging.output_directory`: directory for per-run event logs.
+- `logging.output_directory`: base directory for event logs (default `data/events`); a per-day subfolder is created automatically.
 
 ### `src/ps_eeg/experiments/visual_stimuli/run_experiment.py`
 
@@ -98,8 +98,11 @@ PsychoPy's clock is used for duration scheduling.
 - `close()`: closes the file.
 - Context-manager methods support safe use with `with` statements.
 
-Log filenames use UTC date/time with microsecond precision, for example
-`experiment_20261110T174200_123456Z.csv`. Files are opened in exclusive-create
+Logs are stored in a per-day subfolder (`YYYY-MM-DD`, UTC) of the output
+directory. Filenames contain a run number that counts up per day folder and the
+UTC date/time with microsecond precision, for example
+`data/events/2026-11-30/experiment_01_2026-11-30_14-05-17_433523Z.csv`.
+Files are opened in exclusive-create
 mode, preventing accidental overwrite.
 
 ## 4. Event log schema

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import csv
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TextIO
@@ -31,15 +32,30 @@ class EventLogger:
         "response_is_target",
     ]
 
+    FILENAME_PREFIX = "experiment"
+    _FILENAME_PATTERN = re.compile(rf"^{FILENAME_PREFIX}_(\d+)_.*\.csv$")
+
     def __init__(self, output_directory: str | Path) -> None:
-        """Create a new CSV log file for this experiment run."""
-        self.output_directory = Path(output_directory)
+        """Create a new CSV log file for this experiment run.
+
+        Files are stored in a per-day subfolder of ``output_directory``::
+
+            <output_directory>/2026-11-30/experiment_01_2026-11-30_14-05-17_433523Z.csv
+
+        The number counts up per day folder; date and time are UTC
+        (hence the trailing ``Z``), with microseconds.
+        """
+        now = datetime.now(timezone.utc)
+
+        self.output_directory = Path(output_directory) / now.strftime("%Y-%m-%d")
         self.output_directory.mkdir(parents=True, exist_ok=True)
 
-        timestamp = datetime.now(timezone.utc).strftime(
-            "%Y%m%dT%H%M%S_%fZ"
+        run_number = self.next_run_number(self.output_directory)
+        timestamp = now.strftime("%Y-%m-%d_%H-%M-%S_%fZ")
+        self.path = (
+            self.output_directory
+            / f"{self.FILENAME_PREFIX}_{run_number:02d}_{timestamp}.csv"
         )
-        self.path = self.output_directory / f"experiment_{timestamp}.csv"
 
         self._file: TextIO = self.path.open(
             mode="x",
@@ -53,6 +69,16 @@ class EventLogger:
         )
         self._writer.writeheader()
         self._file.flush()
+
+    @classmethod
+    def next_run_number(cls, directory: Path) -> int:
+        """Return 1 + the highest run number of existing logs in ``directory``."""
+        numbers = [
+            int(match.group(1))
+            for file in directory.glob(f"{cls.FILENAME_PREFIX}_*.csv")
+            if (match := cls._FILENAME_PATTERN.match(file.name))
+        ]
+        return max(numbers, default=0) + 1
 
     def log_event(
         self,
