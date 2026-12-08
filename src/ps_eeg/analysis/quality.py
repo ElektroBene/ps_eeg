@@ -18,8 +18,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-
-NOMINAL_FS = 256.0  # Hz, Muse S Athena EEG
+from ps_eeg.common.timing.synchronization import (  # noqa: F401  (re-exported)
+    NOMINAL_FS,
+    _unique_intervals,
+    find_gaps,
+    fit_clock,
+)
 
 
 def load_eeg_timestamps(path: str | Path) -> np.ndarray:
@@ -54,13 +58,6 @@ def packet_structure(t: np.ndarray) -> pd.Series:
     return pd.Series(sizes).value_counts().sort_index().rename("n_timestamps")
 
 
-def _unique_intervals(t: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
-    """Start index of each timestamp group, intervals between groups, samples per group."""
-    starts = np.flatnonzero(np.r_[True, np.diff(t) != 0])
-    samples_per_stamp = float(np.median(np.diff(np.r_[starts, len(t)])))
-    return starts, np.diff(t[starts]), samples_per_stamp
-
-
 def irregularities(t: np.ndarray, fs: float = NOMINAL_FS) -> pd.Series:
     """Count timing irregularities.
 
@@ -75,58 +72,6 @@ def irregularities(t: np.ndarray, fs: float = NOMINAL_FS) -> pd.Series:
         "early": int(np.sum((dt_u > 0) & (dt_u < 0.5 * expected))),
         "late": int(np.sum(dt_u > 1.5 * expected)),
     }, name="count")
-
-
-def find_gaps(t: np.ndarray, factor: float = 1.5) -> pd.DataFrame:
-    """Find sample loss: intervals between unique timestamps > ``factor`` × median.
-
-    A packet that is only *delayed* is followed by a short interval (the host
-    receives two packets in a burst); a *lost* packet is not. Therefore the
-    long interval is added to the next one before counting missing samples:
-    ``round((Δt_i + Δt_i+1) / median - 2) × samples per timestamp``.
-    Returns one row per gap with ``index`` (first sample after the gap),
-    ``time_unix`` (gap start), ``gap_ms`` and ``missing_samples``.
-    """
-    starts, dt_u, samples_per_stamp = _unique_intervals(t)
-    t_unique = t[starts]
-    typical = np.median(dt_u[dt_u > 0])
-
-    idx = np.flatnonzero(dt_u > factor * typical)
-    following = dt_u[np.minimum(idx + 1, len(dt_u) - 1)]
-    following[idx == len(dt_u) - 1] = typical  # last interval has no successor
-    missing = np.round((dt_u[idx] + following) / typical - 2) * samples_per_stamp
-    gaps = pd.DataFrame({
-        "index": starts[idx + 1],
-        "time_unix": t_unique[idx],
-        "gap_ms": dt_u[idx] * 1e3,
-        "missing_samples": missing.astype(int),
-    })
-    return gaps.loc[gaps["missing_samples"] > 0].reset_index(drop=True)
-
-
-def fit_clock(t: np.ndarray, gaps: pd.DataFrame | None = None) -> dict:
-    """Fit host time against sample index: ``t ≈ t0 + i / fs_fit``.
-
-    The slope gives the true sampling rate of the device clock as seen by the
-    host clock, i.e. the drift between both. Missing samples from ``gaps`` are
-    added to the index first, so that sample loss is not mistaken for drift.
-    The residuals show how far single samples are shifted by buffering/BLE.
-    """
-    index = np.arange(len(t), dtype=np.float64)
-    if gaps is not None and len(gaps):
-        shift = np.zeros(len(t))
-        np.add.at(shift, gaps["index"].to_numpy(), gaps["missing_samples"].to_numpy())
-        index += np.cumsum(shift)
-
-    slope, intercept = np.polyfit(index, t - t[0], 1)
-    residual_ms = (t - t[0] - (intercept + slope * index)) * 1e3
-    fs_fit = 1.0 / slope
-    return {
-        "fs_fit": fs_fit,
-        "drift_ppm": (fs_fit / NOMINAL_FS - 1.0) * 1e6,
-        "residual_ms": residual_ms,
-        "index": index,
-    }
 
 
 def quality_report(t: np.ndarray, fs: float = NOMINAL_FS) -> pd.Series:

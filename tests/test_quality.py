@@ -55,3 +55,26 @@ def test_delayed_packet_is_not_counted_as_loss():
     t = np.repeat(_per_sample(n=1200)[::12], 12)
     t[120:132] += 0.03  # packet arrives 30 ms late, next one on time
     assert quality.find_gaps(t).empty
+
+
+def test_fitted_time_removes_packet_jitter():
+    t_true = _per_sample(n=1200)
+    t = np.repeat(t_true[::12], 12) + np.repeat(np.abs(np.random.default_rng(1).normal(0.01, 0.008, 100)), 12)
+    fitted = quality.fit_clock(t)["time_fitted"]
+    assert np.allclose(np.diff(fitted), 1 / 256.0, atol=1e-6)
+    assert np.std(fitted - t_true) < 1e-3  # only a constant offset remains
+
+
+def test_loader_adds_fitted_time(tmp_path):
+    from ps_eeg.common.loading import load_muse_eeg
+
+    t = np.repeat(_per_sample(n=240)[::12], 12) + 0.01
+    path = tmp_path / "muse.csv"
+    pd.DataFrame({
+        "PacketType": "EEG",
+        "Timestamp": (t * 1e6).astype(np.int64),
+        "Data": "1,2,3,4",
+    }).to_csv(path, index=False)
+    eeg = load_muse_eeg(path)
+    assert np.allclose(np.diff(eeg["time_fitted"]), 1 / 256.0, atol=1e-6)
+    assert eeg["time_s"].iloc[0] == 0.0
