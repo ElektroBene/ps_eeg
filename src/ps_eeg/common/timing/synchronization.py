@@ -61,8 +61,11 @@ def fit_clock(t: np.ndarray, gaps: pd.DataFrame | None = None) -> dict:
     timestamp (the regular spacing inside a packet is not counted as jitter).
 
     Returns ``time_fitted`` (Unix s per sample, same order as ``t``),
-    ``fs_fit``, ``drift_ppm``, ``residual_ms`` (timestamp minus fitted time) and
-    ``index`` (loss-corrected sample index).
+    ``fs_fit``, ``drift_ppm``, ``index`` (loss-corrected sample index) and two
+    residuals in ms:
+    ``residual_ms``: jitter of the host timestamps themselves (per packet),
+    ``raw_residual_ms``: raw sample timestamp minus fitted time, i.e. the error
+    made when using raw timestamps (includes the sawtooth inside a packet).
     """
     index = np.arange(len(t), dtype=np.float64)
     if gaps is None:
@@ -86,5 +89,6 @@ def fit_clock(t: np.ndarray, gaps: pd.DataFrame | None = None) -> dict:
         "drift_ppm": (fs_fit / NOMINAL_FS - 1.0) * 1e6,
         "fs_fit": fs_fit,
         "residual_ms": (t - time_fitted[group_start]) * 1e3,
+        "raw_residual_ms": (t - time_fitted) * 1e3,
         "index": index,
     }

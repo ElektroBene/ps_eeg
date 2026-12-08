@@ -78,3 +78,10 @@ def test_loader_adds_fitted_time(tmp_path):
     eeg = load_muse_eeg(path)
     assert np.allclose(np.diff(eeg["time_fitted"]), 1 / 256.0, atol=1e-6)
     assert eeg["time_s"].iloc[0] == 0.0
+
+
+def test_raw_jitter_includes_packet_sawtooth():
+    t = np.repeat(_per_sample(n=1200)[::12], 12)  # no stamping jitter, only packets
+    report = quality.quality_report(t)
+    assert report["jitter_max_ms"] < 1e-3
+    assert report["raw_jitter_max_ms"] > 11 * 1000 / 256 * 0.9  # ~43 ms sawtooth

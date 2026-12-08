@@ -82,6 +82,7 @@ def quality_report(t: np.ndarray, fs: float = NOMINAL_FS) -> pd.Series:
     _, dt_u, k = _unique_intervals(t)
     lost = int(gaps["missing_samples"].sum())
     res = clock["residual_ms"]
+    raw = clock["raw_residual_ms"]
     return pd.Series({
         "n_samples": len(t),
         "duration_s": duration,
@@ -93,6 +94,9 @@ def quality_report(t: np.ndarray, fs: float = NOMINAL_FS) -> pd.Series:
         "jitter_std_ms": res.std(ddof=1),
         "jitter_p99_ms": np.percentile(np.abs(res), 99),
         "jitter_max_ms": np.abs(res).max(),
+        "raw_jitter_std_ms": raw.std(ddof=1),
+        "raw_jitter_p99_ms": np.percentile(np.abs(raw), 99),
+        "raw_jitter_max_ms": np.abs(raw).max(),
         **{f"n_{k}": v for k, v in irregularities(t, fs).items()},
         "n_gaps": len(gaps),
         "lost_samples": lost,
