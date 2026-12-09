@@ -1,14 +1,9 @@
-"""Timing quality of Muse EEG recordings: sampling rate, jitter, irregularities,
-sample loss and clock drift.
+"""Timing quality of Muse EEG recordings: sampling rate, packet structure,
+jitter, irregularities, lost packets, clock drift and stability of the fit.
 
-All functions work on the EEG timestamps in *file order* (as written by the
-recording app), because sorting would hide backwards jumps. Times are Unix
-seconds; intervals are reported in milliseconds.
-
-The Muse stamps samples on the host, usually per BLE packet. Several samples
-can therefore share one timestamp. Functions that detect gaps work on the
-intervals between *unique* timestamps, so they handle both per-sample and
-per-packet timestamps.
+All functions take the EEG timestamps in *file order* (Unix s), as returned by
+:func:`load_eeg_timestamps`. The time base itself (packet detection, clock fit,
+loss detection) lives in :mod:`ps_eeg.common.timing.synchronization`.
 """
 
 from __future__ import annotations
@@ -20,8 +15,11 @@ import pandas as pd
 
 from ps_eeg.common.timing.synchronization import (  # noqa: F401  (re-exported)
     NOMINAL_FS,
-    _unique_intervals,
-    find_gaps,
+    Z95,
+    _block_fit,
+    _line_fit,
+    detect_packets,
+    find_losses,
     fit_clock,
 )
 
@@ -35,70 +33,105 @@ def load_eeg_timestamps(path: str | Path) -> np.ndarray:
     return stamps.to_numpy(dtype=np.float64) / 1e6  # µs -> s
 
 
-def interval_stats(t: np.ndarray) -> pd.Series:
-    """Descriptive statistics of the sample intervals Δt in ms."""
-    dt_ms = np.diff(t) * 1e3
-    q = np.percentile(dt_ms, [0, 1, 5, 50, 95, 99, 100])
-    return pd.Series({
-        "mean": dt_ms.mean(), "std": dt_ms.std(ddof=1),
-        "min": q[0], "p1": q[1], "p5": q[2], "median": q[3],
-        "p95": q[4], "p99": q[5], "max": q[6],
-    }, name="dt_ms")
+def _stats_ms(values_ms: np.ndarray) -> dict:
+    q = np.percentile(values_ms, [0, 1, 50, 99, 100])
+    return {"mean": values_ms.mean(), "std": values_ms.std(ddof=1),
+            "min": q[0], "p1": q[1], "median": q[2], "p99": q[3], "max": q[4]}
 
 
-def packet_structure(t: np.ndarray) -> pd.Series:
-    """How many samples share one timestamp: counts per group size.
-
-    Mostly 1 -> timestamps per sample; a constant value k > 1 -> one host
-    timestamp per BLE packet of k samples.
-    """
-    # Runs of identical consecutive timestamps
-    starts = np.flatnonzero(np.r_[True, np.diff(t) != 0])
-    sizes = np.diff(np.r_[starts, len(t)])
-    return pd.Series(sizes).value_counts().sort_index().rename("n_timestamps")
+def interval_stats(t: np.ndarray, clock: dict | None = None) -> pd.DataFrame:
+    """Statistics (ms) of the row intervals Δt and of the packet intervals."""
+    clock = clock or fit_clock(t)
+    return pd.DataFrame({
+        "row Δt": _stats_ms(np.diff(t) * 1e3),
+        "packet interval": _stats_ms(np.diff(clock["packet_time"]) * 1e3),
+    }).T
 
 
-def irregularities(t: np.ndarray, fs: float = NOMINAL_FS) -> pd.Series:
+def irregularities(t: np.ndarray, clock: dict | None = None,
+                   fs: float = NOMINAL_FS) -> pd.Series:
     """Count timing irregularities.
 
-    backwards: timestamp jumps back (Δt < 0)
-    early/late: interval between successive timestamps < 0.5 × or > 1.5 × the
-                expected interval (k / fs for k samples per timestamp)
+    backwards:    a timestamp is earlier than the one before
+    odd_packets:  packets whose number of rows differs from k (usually 4)
+    late_packets: packet interval longer than two packet durations (> 31 ms)
     """
-    _, dt_u, k = _unique_intervals(t)
-    expected = k / fs
+    clock = clock or fit_clock(t)
+    k = clock["k"]
     return pd.Series({
         "backwards": int(np.sum(np.diff(t) < 0)),
-        "early": int(np.sum((dt_u > 0) & (dt_u < 0.5 * expected))),
-        "late": int(np.sum(dt_u > 1.5 * expected)),
+        "odd_packets": int(np.sum(clock["packet_lengths"][:-1] != k)),
+        "late_packets": int(np.sum(np.diff(clock["packet_time"]) > 2 * k / fs)),
     }, name="count")
+
+
+def rolling_residual(clock: dict, window_s: float = 2.0) -> pd.DataFrame:
+    """Moving mean and std of the packet jitter over the recording.
+
+    The mean should stay near 0: a slow trend or curvature means the rate
+    changes, a lasting step means lost (or extra) samples.
+    """
+    t_rel = clock["packet_time"] - clock["packet_time"][0]
+    packets_per_window = max(int(window_s * clock["fs_fit"] / clock["k"]), 3)
+    jitter = pd.Series(clock["jitter_ms"])
+    return pd.DataFrame({
+        "time_s": t_rel,
+        "mean_ms": jitter.rolling(packets_per_window, center=True, min_periods=3).mean(),
+        "std_ms": jitter.rolling(packets_per_window, center=True, min_periods=3).std(),
+    })
+
+
+def segment_rates(clock: dict, segment_s: float = 10.0, block: int = 16) -> pd.DataFrame:
+    """Fit the sampling rate separately per segment of ``segment_s`` seconds.
+
+    If the device clock is stable, all segment rates agree with the overall
+    ``fs_fit`` within their 95 % interval (``consistent``). As in the overall
+    fit, the interval comes from block means (``block`` packets ≈ 0.25 s), so
+    slow wander of the transmission delay widens it.
+    """
+    t_rel = clock["packet_time"] - clock["packet_time"][0]
+    rows = []
+    for start in np.arange(0.0, t_rel[-1], segment_s):
+        sel = (t_rel >= start) & (t_rel < start + segment_s)
+        if sel.sum() < 10:
+            continue
+        x = clock["packet_index"][sel]
+        y = clock["packet_time"][sel] - clock["packet_time"][0]
+        fs = 1.0 / _line_fit(x, y)["b"]
+        unc = _block_fit(x, y, block)
+        ci = Z95 * unc["sigma"] / np.sqrt(unc["sxx"]) / unc["b"] ** 2
+        rows.append({"start_s": start, "n_packets": int(sel.sum()), "fs": fs, "fs_ci95": ci})
+    seg = pd.DataFrame(rows)
+    seg["deviation_ppm"] = (seg["fs"] / clock["fs_fit"] - 1.0) * 1e6
+    seg["consistent"] = (seg["fs"] - clock["fs_fit"]).abs() <= seg["fs_ci95"] + clock["fs_ci95"]
+    return seg
 
 
 def quality_report(t: np.ndarray, fs: float = NOMINAL_FS) -> pd.Series:
     """One-line summary of all timing metrics for a recording."""
+    clock = fit_clock(t, fs)
     duration = t[-1] - t[0]
-    gaps = find_gaps(t)
-    clock = fit_clock(t, gaps)
-    _, dt_u, k = _unique_intervals(t)
-    lost = int(gaps["missing_samples"].sum())
-    res = clock["residual_ms"]
-    raw = clock["raw_residual_ms"]
+    jit, raw = clock["jitter_ms"], clock["raw_jitter_ms"]
+    lost = int(clock["losses"]["missing_samples"].sum())
+    seg = segment_rates(clock)
     return pd.Series({
         "n_samples": len(t),
         "duration_s": duration,
+        "samples_per_packet": clock["k"],
         "fs_mean": (len(t) - 1) / duration,
-        "fs_median": k / np.median(dt_u),
         "fs_fit": clock["fs_fit"],
+        "fs_ci95": clock["fs_ci95"],
         "drift_ppm": clock["drift_ppm"],
-        "samples_per_stamp": k,
-        "jitter_std_ms": res.std(ddof=1),
-        "jitter_p99_ms": np.percentile(np.abs(res), 99),
-        "jitter_max_ms": np.abs(res).max(),
+        "jitter_std_ms": jit.std(ddof=1),
+        "jitter_p99_ms": np.percentile(np.abs(jit), 99),
+        "jitter_max_ms": np.abs(jit).max(),
         "raw_jitter_std_ms": raw.std(ddof=1),
         "raw_jitter_p99_ms": np.percentile(np.abs(raw), 99),
         "raw_jitter_max_ms": np.abs(raw).max(),
-        **{f"n_{k}": v for k, v in irregularities(t, fs).items()},
-        "n_gaps": len(gaps),
+        "fit_error_max_ms": clock["fit_error_ms"].max(),
+        "segments_consistent": f"{int(seg['consistent'].sum())}/{len(seg)}",
+        **{f"n_{key}": v for key, v in irregularities(t, clock, fs).items()},
+        "n_losses": len(clock["losses"]),
         "lost_samples": lost,
         "loss_percent": 100.0 * lost / (len(t) + lost),
     })
