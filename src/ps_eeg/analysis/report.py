@@ -5,7 +5,7 @@ the results for all recordings, so that statements about the measurement
 system can be read directly from the report.
 
     from ps_eeg.analysis.report import write_timing_report
-    write_timing_report(files, "data/results/2026-12-09/timing_quality_report.pdf")
+    write_timing_report(files, "results/reports/2026-12-09_16-30-00/timing_quality_report.pdf")
 """
 
 from __future__ import annotations
@@ -116,25 +116,33 @@ class _Page:
         self.y = bottom - 0.055  # room for the x label
         return axs if ncols > 1 else axs[0]
 
-    def table(self, df: pd.DataFrame, height: float, fontsize: float = 7):
-        ax = self.fig.add_axes([0.07, self.y - height, 0.86, height])
-        ax.axis("off")
+    def table(self, df: pd.DataFrame, fontsize: float = 7, width: float = 0.86):
+        """Table that always fits the page width; rows shrink to the space left."""
         df = df.reset_index()
         df.columns = [""] + list(df.columns[1:])
-        tab = ax.table(cellText=df.values, colLabels=list(df.columns),
-                       loc="upper center", cellLoc="right")
-        tab.auto_set_column_width(list(range(len(df.columns))))
+        n_rows = len(df) + 1
+        row_h = min(0.021, (self.y - 0.06) / n_rows)
+        height = row_h * n_rows
+        # column widths proportional to the longest entry (at least the header)
+        lengths = np.array([max(max(len(part) for part in str(c).split("\n")),
+                                df[c].astype(str).str.len().max()) for c in df.columns],
+                           dtype=float) + 1.5
+        widths = lengths / lengths.sum()
+        ax = self.fig.add_axes([(1 - width) / 2, self.y - height, width, height])
+        ax.axis("off")
+        tab = ax.table(cellText=df.values, colLabels=list(df.columns), colWidths=list(widths),
+                       cellLoc="right", bbox=[0, 0, 1, 1])
         tab.auto_set_font_size(False)
-        tab.set_fontsize(fontsize)
-        tab.scale(1, 1.25)
-        for (r, _c), cell in tab.get_celld().items():
+        tab.set_fontsize(min(fontsize, row_h * 11.69 * 72 * 0.55))
+        for (r, c), cell in tab.get_celld().items():
             cell.set_edgecolor(GRID)
+            cell.set_linewidth(0.5)
             if r == 0:
                 cell.set_text_props(weight="bold", color=INK)
-            if _c == 0:
+            if c == 0:
                 cell.set_text_props(ha="left")
                 cell._loc = "left"
-        self.y -= height + 0.02
+        self.y -= height + 0.025
 
     def close(self):
         self.pdf.savefig(self.fig)
@@ -166,6 +174,7 @@ def write_timing_report(files: list[Path], out_path: str | Path) -> Path:
         _jitter_page(pdf, s, fits, names)
         _validation_page(pdf, s, fits, names)
         _irregularity_page(pdf, s, fits)
+        _recordings_page(pdf, s, fits)
         _appendix_page(pdf, s)
         info = pdf.infodict()
         info["Title"] = "Muse S Athena – timing quality report"
@@ -221,13 +230,8 @@ def _title_page(pdf, s, fits):
     the results for all recordings. Times are given in milliseconds; one sample at 256 Hz lasts
     3.906 ms. ERP components of interest (N1, N2, P300) appear 100–700 ms after a stimulus and are
     a few tens of ms wide, so timing errors should stay well below ~5 ms.""")
-    page.heading("Recordings")
-    tab = pd.DataFrame({
-        "duration [s]": s["duration_s"].map("{:.1f}".format),
-        "samples": s["n_samples"].map("{:,.0f}".format),
-        "packets": [f"{len(f['clock']['packet_starts']):,}" for f in fits.values()],
-    })
-    page.table(tab, height=0.0215 * (len(tab) + 1))
+    page.para("A list of all recordings and a table of all metrics are in the appendix.",
+              color=INK_2)
     page.close()
 
 
@@ -468,7 +472,7 @@ def _irregularity_page(pdf, s, fits):
     tab["loss %"] = tab["loss %"].map("{:.3f}".format)
     for c in tab.columns[:-1]:
         tab[c] = tab[c].astype(int)
-    page.table(tab, height=0.0215 * (len(tab) + 1))
+    page.table(tab)
 
     rows = []
     for name, f in fits.items():
@@ -479,7 +483,7 @@ def _irregularity_page(pdf, s, fits):
                          "counted samples": int(l["missing_samples"])})
     page.heading("Detected losses")
     if rows:
-        page.table(pd.DataFrame(rows).set_index("recording"), height=0.0215 * (len(rows) + 1))
+        page.table(pd.DataFrame(rows).set_index("recording"))
     else:
         page.para("None.")
     page.para(f"""Result: {int(s['n_losses'].sum())} suspected loss(es) in {len(s)} recordings,
@@ -490,18 +494,30 @@ def _irregularity_page(pdf, s, fits):
     page.close()
 
 
+def _recordings_page(pdf, s, fits):
+    page = _Page(pdf, "Appendix A  Recordings", 7)
+    tab = pd.DataFrame({
+        "duration [s]": s["duration_s"].map("{:.1f}".format),
+        "samples": s["n_samples"].map("{:,.0f}".format),
+        "packets": [f"{len(f['clock']['packet_starts']):,}" for f in fits.values()],
+        "f_fit [Hz]": s["fs_fit"].map("{:.3f}".format),
+    })
+    page.table(tab, width=0.6)
+    page.close()
+
+
 def _appendix_page(pdf, s):
-    page = _Page(pdf, "Appendix  All metrics per recording", 7)
+    page = _Page(pdf, "Appendix B  All metrics per recording", 8)
     cols = {
-        "fs_fit": ("f_fit [Hz]", "{:.3f}"), "fs_ci95": ("±95 % [Hz]", "{:.4f}"),
-        "drift_ppm": ("drift [ppm]", "{:+.0f}"),
-        "jitter_std_ms": ("jitter std", "{:.2f}"), "jitter_p99_ms": ("jitter p99", "{:.2f}"),
-        "jitter_max_ms": ("jitter max", "{:.1f}"),
-        "raw_jitter_std_ms": ("raw std", "{:.2f}"), "raw_jitter_p99_ms": ("raw p99", "{:.2f}"),
-        "raw_jitter_max_ms": ("raw max", "{:.1f}"),
-        "fit_error_max_ms": ("fit err max", "{:.2f}"), "segments_consistent": ("segments ok", "{}"),
+        "fs_fit": ("f_fit\n[Hz]", "{:.3f}"), "fs_ci95": ("±95 %\n[Hz]", "{:.4f}"),
+        "drift_ppm": ("drift\n[ppm]", "{:+.0f}"),
+        "jitter_std_ms": ("jitter\nstd", "{:.2f}"), "jitter_p99_ms": ("jitter\np99", "{:.2f}"),
+        "jitter_max_ms": ("jitter\nmax", "{:.1f}"),
+        "raw_jitter_std_ms": ("raw\nstd", "{:.2f}"), "raw_jitter_p99_ms": ("raw\np99", "{:.2f}"),
+        "raw_jitter_max_ms": ("raw\nmax", "{:.1f}"),
+        "fit_error_max_ms": ("fit err\nmax", "{:.2f}"), "segments_consistent": ("segments\nok", "{}"),
     }
     tab = pd.DataFrame({label: s[c].map(fmt.format) for c, (label, fmt) in cols.items()})
     page.para("All times in ms unless stated otherwise.", color=INK_2)
-    page.table(tab, height=0.0215 * (len(tab) + 1), fontsize=6.3)
+    page.table(tab, fontsize=6.5, width=0.9)
     page.close()

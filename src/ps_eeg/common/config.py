@@ -16,6 +16,10 @@ DATA_DIR = PROJECT_ROOT / "data"
 EVENTS_DIR = DATA_DIR / "events"
 EEG_DIR = DATA_DIR / "eeg"
 
+# Exported results (reports, figures). Not in git, see .gitignore.
+RESULTS_DIR = PROJECT_ROOT / "results"
+REPORTS_DIR = RESULTS_DIR / "reports"
+
 
 def resolve_project_path(path: str | Path) -> Path:
     """Return absolute paths unchanged and resolve relative paths against PROJECT_ROOT."""
