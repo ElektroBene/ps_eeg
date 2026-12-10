@@ -25,7 +25,7 @@ def test_load_muse_eeg_keeps_timestamps_aligned_with_interleaved_packets(tmp_pat
     eeg = load_muse_eeg(path)
     assert eeg["time_unix"].tolist() == [1.0, 2.0, 3.0]
     assert eeg["ch1"].tolist() == [1, 2, 3]
-    assert eeg["time_s"].tolist() == [0.0, 1.0, 2.0]
+    assert np.allclose(eeg["time_s"], [0.0, 1.0, 2.0])
 
 
 def test_load_event_log_adds_color_columns(tmp_path):

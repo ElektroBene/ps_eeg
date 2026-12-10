@@ -14,6 +14,11 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 # Standardordner für Messdaten. Der Ordner data/ ist per .gitignore ausgeschlossen.
 DATA_DIR = PROJECT_ROOT / "data"
 EVENTS_DIR = DATA_DIR / "events"
+EEG_DIR = DATA_DIR / "eeg"
+
+# Exported results (reports, figures). Not in git, see .gitignore.
+RESULTS_DIR = PROJECT_ROOT / "results"
+REPORTS_DIR = RESULTS_DIR / "reports"
 
 
 def resolve_project_path(path: str | Path) -> Path:

@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+
+from ps_eeg.common.timing.synchronization import fit_clock
 
 
 EEG_CHANNELS = ["ch1", "ch2", "ch3", "ch4"]
@@ -21,8 +24,14 @@ def load_muse_eeg(path: str | Path) -> pd.DataFrame:
     Expected columns: ``PacketType``, ``Timestamp`` (Unix time in µs) and
     ``Data`` (four comma-separated channel values).
 
-    Returns a DataFrame sorted by time with ``time_unix`` (s), ``ch1``..``ch4``
-    and ``time_s`` (seconds since the first EEG sample).
+    Returns a DataFrame in file (= sample) order with
+    ``time_unix``: raw host timestamp (s), jitters with BLE transmission,
+    ``time_fitted``: evenly spaced time on the host clock (s), from a linear fit
+    of the timestamps against the loss-corrected sample index (see
+    :func:`ps_eeg.common.timing.synchronization.fit_clock`),
+    ``ch1``..``ch4`` and ``time_s`` (seconds since the first sample, based on
+    ``time_fitted``). Use ``time_fitted``/``time_s`` to align events and cut
+    epochs.
     """
     eeg_raw = pd.read_csv(path)
     eeg_raw = eeg_raw.loc[eeg_raw["PacketType"].eq("EEG")].copy()
@@ -45,9 +54,11 @@ def load_muse_eeg(path: str | Path) -> pd.DataFrame:
             channel_values.reset_index(drop=True),
         ],
         axis=1,
-    ).dropna().sort_values("time_unix").reset_index(drop=True)
+    ).dropna().reset_index(drop=True)
 
-    eeg["time_s"] = eeg["time_unix"] - eeg["time_unix"].iloc[0]
+    t = eeg["time_unix"].to_numpy()
+    eeg["time_fitted"] = fit_clock(t)["time_fitted"] if len(np.unique(t)) > 2 else t
+    eeg["time_s"] = eeg["time_fitted"] - eeg["time_fitted"].iloc[0]
     return eeg
 
 
@@ -96,7 +107,11 @@ def stimulus_onsets(events: pd.DataFrame, eeg_start_unix: float | None = None) -
 
 
 def estimate_sampling_rate(time_unix: pd.Series) -> float:
-    """Estimate the sampling rate (Hz) from the median timestamp difference."""
+    """Estimate the sampling rate (Hz) from the median timestamp difference.
+
+    Pass ``eeg["time_fitted"]`` to get the fitted rate; raw timestamps that are
+    shared by several samples (one per BLE packet) would give a median of 0.
+    """
     dt = time_unix.diff().dropna()
     return 1.0 / dt.median()
 
