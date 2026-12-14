@@ -1,0 +1,59 @@
+"""Tests for trial tables and ERP processing."""
+
+import numpy as np
+import pandas as pd
+
+from ps_eeg.analysis import behavioral, eeg
+
+
+def _log(rows):
+    df = pd.DataFrame(rows, columns=["t", "event", "stimulus_name", "key", "response_target_ids"])
+    df["event_time_unix"] = df.pop("t")
+    df["stimulus_type"] = "image"
+    return df
+
+
+def test_trial_table_assigns_presses_by_time():
+    events = _log([
+        (0.0, "experiment_start", None, None, "stop;red"),
+        (1.0, "stimulus_onset", "stop", None, None),
+        (1.6, "key_press", "stop", "space", None),
+        (4.0, "stimulus_onset", "green", None, None),
+        (4.05, "key_press", "green", "space", None),   # too fast: late press for "stop"
+        (7.0, "stimulus_onset", "red", None, None),
+        (9.0, "stimulus_onset", "green", None, None),
+        (9.5, "key_press", "green", "space", None),
+    ])
+    t = behavioral.trial_table(events)
+    assert t["transition"].tolist() == ["start→stop", "stop→green", "green→red", "red→green"]
+    assert t["outcome"].tolist() == ["hit", "correct_rejection", "miss", "false_alarm"]
+    assert np.isclose(t.loc[0, "rt_s"], 0.6)
+    assert t.loc[0, "n_presses"] == 2
+    assert (t["paradigm"] == "signs").all() and (t["task"] == "response").all()
+
+
+def test_epochs_hit_the_nearest_sample():
+    fs = 256.0
+    t = 1000 + np.arange(2560) / fs
+    x = np.zeros((len(t), 4))
+    x[1000, :] = 1.0                       # impulse at sample 1000
+    times, ep = eeg.epochs(t, x, fs, np.array([t[1000] + 0.4 / fs, 0.0]), -0.1, 0.2)
+    assert ep[0, 0, np.argmin(np.abs(times))] == 1.0
+    assert np.isnan(ep[1]).all()           # event outside the recording
+
+
+def test_filter_removes_mains_and_its_alias():
+    fs = 256.5
+    n = np.arange(int(60 * fs))
+    x = (np.sin(2 * np.pi * 50 * n / fs) + np.sin(2 * np.pi * (fs - 250) * n / fs))[:, None]
+    y = eeg.filter_eeg(np.repeat(x, 4, axis=1), fs)
+    mid = slice(len(n) // 4, 3 * len(n) // 4)
+    assert np.std(y[mid, 0]) < 0.05
+
+
+def test_cluster_test_finds_injected_effect():
+    rng = np.random.default_rng(1)
+    a, b = rng.normal(size=(30, 100)), rng.normal(size=(30, 100))
+    a[:, 40:60] += 1.5
+    clusters = [c for c in eeg.cluster_test(a, b, n_perm=200) if c["p"] < 0.05]
+    assert len(clusters) == 1 and 35 <= clusters[0]["start"] <= 45

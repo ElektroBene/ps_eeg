@@ -1,0 +1,132 @@
+"""Plot helpers for ERPs (matplotlib). Positive voltage is plotted upwards."""
+
+from __future__ import annotations
+
+import matplotlib.pyplot as plt
+import numpy as np
+
+from ps_eeg.analysis.eeg import CHANNELS, COMPONENTS, bootstrap_ci, cluster_test, erp, plus_minus
+
+#: Condition colours in fixed order (blue, orange, aqua, yellow).
+COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600"]
+NOISE = "0.55"
+
+#: Panel position (row, column) that mirrors the head seen from above.
+LAYOUT = {"AF7": (0, 0), "AF8": (0, 1), "TP9": (1, 0), "TP10": (1, 1)}
+
+
+def _axes(title: str, sharey: bool = True):
+    fig, axes = plt.subplots(2, 2, figsize=(12, 6.5), sharex=True, sharey=sharey)
+    fig.suptitle(title)
+    return fig, {ch: axes[LAYOUT[ch]] for ch in CHANNELS.values()}
+
+
+def _decorate(ax, times, ch, windows: bool, xlabel: bool):
+    ax.axvline(0, color="k", linewidth=0.8)
+    ax.axhline(0, color="k", linewidth=0.5)
+    if windows:  # component windows as brackets at the top (they overlap, so two rows)
+        for i, (name, ((lo, hi), _)) in enumerate(COMPONENTS.items()):
+            y = 0.95 if i % 2 == 0 else 0.88
+            tr = ax.get_xaxis_transform()
+            ax.plot([lo * 1e3, hi * 1e3], [y, y], color="0.45", linewidth=2, transform=tr,
+                    solid_capstyle="butt")
+            ax.text(hi * 1e3 + 6, y, name, transform=tr, va="center", fontsize=7, color="0.35")
+    ax.set_title(ch, loc="left", fontsize=10)
+    ax.set_xlim(times[0] * 1e3, times[-1] * 1e3)
+    ax.set_ylabel("µV")
+    if xlabel:
+        ax.set_xlabel("time after event [ms]")
+
+
+def plot_erps(times: np.ndarray, conditions: dict[str, np.ndarray], title: str,
+              windows: bool = True, test: bool = True, n_boot: int = 1000, n_perm: int = 1000,
+              event: str = "stimulus"):
+    """ERP per channel and condition with 95 % bootstrap band.
+
+    - grey band: ± average (noise floor), ±2·std over time of the first condition
+    - bar at the bottom: time ranges where the first two conditions differ
+      (cluster permutation test, p < 0.05)
+    Returns the figure and the cluster results per channel.
+    """
+    fig, axes = _axes(title)
+    names = list(conditions)
+    results = {}
+    for c, ch in enumerate(CHANNELS.values()):
+        ax = axes[ch]
+        ms = times * 1e3
+        noise = 2 * np.nanstd(plus_minus(conditions[names[0]])[c])
+        ax.axhspan(-noise, noise, color=NOISE, alpha=0.15, linewidth=0,
+                   label="noise floor (±2σ of ± average)" if c == 0 else None)
+        for i, (name, ep) in enumerate(conditions.items()):
+            n = int(np.isfinite(ep[:, c, 0]).sum())
+            lo, hi = bootstrap_ci(ep[:, [c]], n_boot=n_boot)[:, 0]
+            ax.fill_between(ms, lo, hi, color=COLORS[i], alpha=0.2, linewidth=0)
+            ax.plot(ms, erp(ep)[c], color=COLORS[i], linewidth=1.5, label=f"{name} (n={n})")
+        if test and len(names) >= 2:
+            clusters = cluster_test(conditions[names[0]][:, c], conditions[names[1]][:, c], n_perm=n_perm)
+            results[ch] = clusters
+            for cl in clusters:
+                if cl["p"] < 0.05:
+                    ax.axvspan(ms[cl["start"]], ms[cl["stop"] - 1], ymin=0, ymax=0.03, color="k")
+                    ax.text(ms[cl["start"]], 0.04, f"p={cl['p']:.3f}", transform=ax.get_xaxis_transform(),
+                            fontsize=7)
+        _decorate(ax, times, ch, windows, xlabel=LAYOUT[ch][0] == 1)
+        if event != "stimulus":
+            ax.set_xlabel(f"time after {event} [ms]" if LAYOUT[ch][0] == 1 else "")
+        ax.legend(frameon=False, fontsize=7, loc="lower left")
+    fig.tight_layout()
+    return fig, results
+
+
+def plot_difference(times: np.ndarray, a: np.ndarray, b: np.ndarray, title: str, n_boot: int = 1000):
+    """Difference wave D(τ) = ERP_a − ERP_b with 95 % bootstrap band.
+
+    Trials of a and b are resampled independently, so the band is the
+    uncertainty of the difference itself.
+    """
+    fig, axes = _axes(title)
+    rng = np.random.default_rng(0)
+    boots = np.array([np.nanmean(a[rng.integers(0, len(a), len(a))], axis=0)
+                      - np.nanmean(b[rng.integers(0, len(b), len(b))], axis=0) for _ in range(n_boot)])
+    lo, hi = np.nanpercentile(boots, [2.5, 97.5], axis=0)
+    diff = erp(a) - erp(b)
+    for c, ch in enumerate(CHANNELS.values()):
+        ax = axes[ch]
+        ax.fill_between(times * 1e3, lo[c], hi[c], color="0.6", alpha=0.3, linewidth=0, label="95 % CI")
+        ax.plot(times * 1e3, diff[c], color="k", linewidth=1.5, label="difference")
+        _decorate(ax, times, ch, True, xlabel=LAYOUT[ch][0] == 1)
+        ax.legend(frameon=False, fontsize=7, loc="lower left")
+    fig.tight_layout()
+    return fig
+
+
+def plot_erp_image(times: np.ndarray, ep: np.ndarray, title: str, order: np.ndarray | None = None,
+                   markers_s: np.ndarray | None = None, vlim: float | None = None, smooth: int = 3):
+    """ERP image: every row one trial, colour = voltage (red positive, blue negative).
+
+    Rows are sorted by ``order`` (e.g. reaction time) and smoothed with a moving
+    average over ``smooth`` neighbouring trials, which shows whether a deflection
+    is present in single trials or only in the mean. ``markers_s`` (e.g. RT)
+    are drawn as black dots. Rejected trials are left out per channel.
+    """
+    order = np.arange(len(ep)) if order is None else np.argsort(order, kind="stable")
+    fig, axes = _axes(title, sharey=False)
+    lim = vlim or np.nanpercentile(np.abs(ep), 95)
+    for c, ch in enumerate(CHANNELS.values()):
+        ax = axes[ch]
+        rows = [k for k in order if np.isfinite(ep[k, c, 0])]
+        img = ep[rows, c]
+        if smooth > 1 and len(img) >= smooth:
+            kernel = np.ones(smooth) / smooth
+            img = np.apply_along_axis(lambda col: np.convolve(col, kernel, mode="same"), 0, img)
+        im = ax.imshow(img, aspect="auto", cmap="RdBu_r", vmin=-lim, vmax=lim, origin="lower",
+                       extent=[times[0] * 1e3, times[-1] * 1e3, 0, len(rows)], interpolation="nearest")
+        if markers_s is not None:
+            ax.plot(markers_s[rows] * 1e3, np.arange(len(rows)) + 0.5, ".", color="k", ms=3)
+        ax.axvline(0, color="k", linewidth=0.8)
+        ax.set_title(ch, loc="left", fontsize=10)
+        ax.set_ylabel("trial (sorted)")
+        if LAYOUT[ch][0] == 1:
+            ax.set_xlabel("time after stimulus [ms]")
+    fig.colorbar(im, ax=list(axes.values()), label="µV", shrink=0.8)
+    return fig
