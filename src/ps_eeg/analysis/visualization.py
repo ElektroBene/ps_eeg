@@ -10,6 +10,8 @@ from ps_eeg.analysis.eeg import CHANNELS, COMPONENTS, bootstrap_ci, cluster_test
 #: Condition colours in fixed order (blue, orange, aqua, yellow).
 COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600"]
 NOISE = "0.55"
+#: Component window tint by expected polarity (−1 negative, +1 positive).
+COMPONENT_COLORS = {-1: "#7b4fc9", +1: "#2a9d3f"}
 
 #: Panel position (row, column) that mirrors the head seen from above.
 LAYOUT = {"AF7": (0, 0), "AF8": (0, 1), "TP9": (1, 0), "TP10": (1, 1)}
@@ -21,16 +23,39 @@ def _axes(title: str, sharey: bool = True):
     return fig, {ch: axes[LAYOUT[ch]] for ch in CHANNELS.values()}
 
 
+def _component_bands(ax):
+    """Shade the component windows over the full height of the panel.
+
+    Negative components (N1, N2) violet, positive ones (P2, P3) green, so the
+    expected polarity is visible at a glance; where windows overlap the tints
+    mix. Each band is labelled at the top with its name, polarity and range.
+    """
+    tr = ax.get_xaxis_transform()
+    for i, (name, ((lo, hi), sign)) in enumerate(COMPONENTS.items()):
+        color = COMPONENT_COLORS[sign]
+        ax.axvspan(lo * 1e3, hi * 1e3, color=color, alpha=0.13, linewidth=0, zorder=0)
+        for edge in (lo, hi):
+            ax.axvline(edge * 1e3, color=color, linewidth=0.6, alpha=0.6, linestyle=":", zorder=0)
+        y = 0.98 if i % 2 == 0 else 0.90   # two rows, overlapping windows do not hide labels
+        ax.text((lo + hi) / 2 * 1e3, y, f"{name} ({'−' if sign < 0 else '+'})", transform=tr,
+                ha="center", va="top", fontsize=7.5, color=color, fontweight="bold",
+                bbox=dict(boxstyle="round,pad=0.15", facecolor="white", edgecolor="none", alpha=0.8))
+
+
+def _headroom(axes, frac: float = 0.25):
+    """Extend the (shared) y-axis upwards so the component labels sit above the curves."""
+    for ax in axes.values():
+        lo, hi = ax.get_ylim()
+        ax.set_ylim(lo, hi + frac * (hi - lo))
+        if ax.get_shared_y_axes().get_siblings(ax) != [ax]:
+            break
+
+
 def _decorate(ax, times, ch, windows: bool, xlabel: bool):
     ax.axvline(0, color="k", linewidth=0.8)
     ax.axhline(0, color="k", linewidth=0.5)
-    if windows:  # component windows as brackets at the top (they overlap, so two rows)
-        for i, (name, ((lo, hi), _)) in enumerate(COMPONENTS.items()):
-            y = 0.95 if i % 2 == 0 else 0.88
-            tr = ax.get_xaxis_transform()
-            ax.plot([lo * 1e3, hi * 1e3], [y, y], color="0.45", linewidth=2, transform=tr,
-                    solid_capstyle="butt")
-            ax.text(hi * 1e3 + 6, y, name, transform=tr, va="center", fontsize=7, color="0.35")
+    if windows:
+        _component_bands(ax)
     ax.set_title(ch, loc="left", fontsize=10)
     ax.set_xlim(times[0] * 1e3, times[-1] * 1e3)
     ax.set_ylabel("µV")
@@ -74,6 +99,8 @@ def plot_erps(times: np.ndarray, conditions: dict[str, np.ndarray], title: str,
         if event != "stimulus":
             ax.set_xlabel(f"time after {event} [ms]" if LAYOUT[ch][0] == 1 else "")
         ax.legend(frameon=False, fontsize=7, loc="lower left")
+    if windows:
+        _headroom(axes)
     fig.tight_layout()
     return fig, results
 
@@ -96,6 +123,7 @@ def plot_difference(times: np.ndarray, a: np.ndarray, b: np.ndarray, title: str,
         ax.plot(times * 1e3, diff[c], color="k", linewidth=1.5, label="difference")
         _decorate(ax, times, ch, True, xlabel=LAYOUT[ch][0] == 1)
         ax.legend(frameon=False, fontsize=7, loc="lower left")
+    _headroom(axes)
     fig.tight_layout()
     return fig
 
