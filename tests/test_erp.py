@@ -82,3 +82,28 @@ def test_realign_reads_each_trial_at_its_own_shift():
     new_t, y = tf.realign(x, times, np.array([0.3, 0.5]), -0.1, 0.1)
     assert np.allclose(new_t, [-0.1, 0, 0.1])
     assert y[0].tolist() == [2, 3, 4] and y[1].tolist() == [4, 5, 6]
+
+
+def test_pair_runs_skips_hidden_and_foreign_files(tmp_path):
+    import warnings
+
+    from ps_eeg.common.loading import list_csv
+
+    ev_dir, eeg_dir = tmp_path / "events", tmp_path / "eeg"
+    ev_dir.mkdir(), eeg_dir.mkdir()
+    pd.DataFrame({"unix_timestamp_ns": [int(10e9), int(12e9)], "event": ["stimulus_onset"] * 2}
+                 ).to_csv(ev_dir / "experiment_01.csv", index=False)
+    (ev_dir / "._experiment_01.csv").write_bytes(b"\x00\x05\x16\x07Mac OS X\xb0\x00")    # AppleDouble
+    pd.DataFrame({"Timestamp": [1, 2], "PacketType": ["EEG"] * 2, "Data": ["1,1,1,1"] * 2}
+                 ).to_csv(ev_dir / "stray_muse.csv", index=False)                      # wrong folder
+    pd.DataFrame({"Timestamp": np.arange(0, 20e6, 1e6), "PacketType": "EEG", "Data": "1,1,1,1"}
+                 ).to_csv(eeg_dir / "muse.csv", index=False)
+
+    files = list_csv(ev_dir)
+    assert [f.name for f in files] == ["experiment_01.csv", "stray_muse.csv"]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        runs = eeg.pair_runs(files + [ev_dir / "._experiment_01.csv"], list_csv(eeg_dir))
+    assert runs["run"].tolist() == ["experiment_01"]
+    assert runs["eeg"].iloc[0].name == "muse.csv"
+    assert any("stray_muse.csv" in str(w.message) for w in caught)

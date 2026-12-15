@@ -13,6 +13,7 @@ K the number of (clean) trials.
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -46,15 +47,33 @@ def pair_runs(event_files: list[Path], eeg_files: list[Path], margin_s: float = 
     """Match every event log to the Muse CSV that covers all of its onsets.
 
     Returns ``run``, ``events``, ``eeg`` (None if no recording covers the run).
+    Hidden files (``._*.csv`` from macOS on external drives) are ignored; files that
+    are not a readable event log or Muse CSV are skipped with a warning that names
+    them, so one stray file does not stop the analysis.
     """
-    spans = {p: _span(p) for p in eeg_files}
+    def readable(paths, reader, kind):
+        out = {}
+        for p in map(Path, paths):
+            if p.name.startswith("."):
+                continue
+            try:
+                out[p] = reader(p)
+            except (ValueError, KeyError, UnicodeDecodeError, pd.errors.ParserError) as err:
+                warnings.warn(f"skipped {p.name}: not readable as {kind} ({err})", stacklevel=3)
+        return out
+
+    spans = readable(eeg_files, _span, "Muse EEG CSV")
+    logs = readable(event_files, load_event_log, "event log")
     rows = []
-    for ev_path in event_files:
-        onsets = load_event_log(ev_path).query("event == 'stimulus_onset'")["event_time_unix"]
+    for ev_path, log in logs.items():
+        onsets = log.loc[log["event"].eq("stimulus_onset"), "event_time_unix"]
+        if onsets.empty:
+            warnings.warn(f"skipped {ev_path.name}: no stimulus onsets", stacklevel=2)
+            continue
         eeg = next((p for p, (a, b) in spans.items()
                     if a <= onsets.min() - margin_s and b >= onsets.max() + margin_s), None)
-        rows.append({"run": Path(ev_path).stem, "events": ev_path, "eeg": eeg})
-    return pd.DataFrame(rows)
+        rows.append({"run": ev_path.stem, "events": ev_path, "eeg": eeg})
+    return pd.DataFrame(rows, columns=["run", "events", "eeg"])
 
 
 # --------------------------------------------------------------------- filtering
