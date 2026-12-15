@@ -20,10 +20,12 @@ from __future__ import annotations
 
 import numpy as np
 from scipy import ndimage, stats
-from scipy.signal import fftconvolve
+from scipy.signal import butter, fftconvolve, hilbert, sosfiltfilt
 
 #: Frequency bands [Hz] for band courses.
 BANDS = {"theta": (4.0, 7.0), "alpha": (8.0, 12.0), "beta": (13.0, 30.0)}
+#: Low gamma, used as indicator of muscle activity (EMG is broadband and strongest above ~25 Hz).
+GAMMA = (30.0, 40.0)
 
 
 def default_freqs(fmin: float = 3.0, fmax: float = 40.0, n: int = 30) -> np.ndarray:
@@ -31,13 +33,13 @@ def default_freqs(fmin: float = 3.0, fmax: float = 40.0, n: int = 30) -> np.ndar
     return np.geomspace(fmin, fmax, n)
 
 
-def n_cycles(freqs: np.ndarray, n_min: float = 3.0) -> np.ndarray:
+def n_cycles(freqs: np.ndarray, n_min: float = 3.0, f_ref: float = 3.0) -> np.ndarray:
     """Cycles per wavelet, n_f = 3 · sqrt(f / 3 Hz): 3 cycles at 3 Hz, ≈ 11 at 40 Hz.
 
     Few cycles at low f keep the time resolution usable (σ_t ≈ 160 ms at 3 Hz),
     more cycles at high f give a narrower frequency band (σ_f ≈ 3.6 Hz at 40 Hz).
     """
-    return n_min * np.sqrt(np.asarray(freqs) / freqs[0])
+    return n_min * np.sqrt(np.asarray(freqs, float) / f_ref)
 
 
 def resolution(freqs: np.ndarray, cycles: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -162,3 +164,91 @@ def realign(x: np.ndarray, times: np.ndarray, shift_s: np.ndarray, tmin: float, 
         ok = (idx >= 0) & (idx < len(times))
         y[k][..., ok] = x[k][..., idx[ok]]
     return lags * dt, y
+
+
+# ------------------------------------------------------------------ ERD / ERS (%)
+
+def band_power(ep: np.ndarray, fs: float, band: tuple[float, float], smooth_s: float = 0.2) -> np.ndarray:
+    """Instantaneous band power per trial (Pfurtscheller & Lopes da Silva 1999).
+
+    1. zero-phase Butterworth band-pass (order 4) of every epoch,
+    2. squared envelope |hilbert(x)|² (= power, smoother than x² alone),
+    3. moving average over ``smooth_s`` (200 ms) to reduce the variance.
+    (trials, channels, times) → same shape, µV². Rejected (NaN) epochs stay NaN.
+    """
+    sos = butter(4, band, "bandpass", fs=fs, output="sos")
+    x = sosfiltfilt(sos, np.nan_to_num(ep), axis=-1)
+    p = np.abs(hilbert(x, axis=-1)) ** 2
+    n = max(1, int(round(smooth_s * fs)))
+    p = ndimage.uniform_filter1d(p, n, axis=-1, mode="nearest")
+    p[~np.isfinite(ep[..., 0])] = np.nan
+    return p
+
+
+def erd_ers(power: np.ndarray, times: np.ndarray, reference: tuple[float, float],
+            ref_power: np.ndarray | None = None, ref_times: np.ndarray | None = None) -> np.ndarray:
+    """ERD/ERS in percent: 100 · (A(t) − R) / R → (channels, times).
+
+    A(t) = mean band power over trials, R = mean of A in the reference window.
+    Negative = ERD (desynchronisation, less power), positive = ERS (more power).
+    The trial average is taken first (classic definition), so −50 % means the
+    average power is halved. For re-cut data (e.g. response-locked) whose time axis
+    does not contain the reference, pass the stimulus-locked power of the same trials
+    as ``ref_power`` with its ``ref_times``.
+    """
+    a = np.nanmean(power, axis=0)
+    rp, rt = (power, times) if ref_power is None else (ref_power, ref_times)
+    m = (rt >= reference[0]) & (rt < reference[1])
+    r = np.nanmean(rp[..., m], axis=(0, -1))[:, None]
+    return 100 * (a - r) / r
+
+
+def erd_ers_bootstrap(power: np.ndarray, times: np.ndarray, reference: tuple[float, float],
+                      n_boot: int = 1000, seed: int = 0, ref_power: np.ndarray | None = None,
+                      ref_times: np.ndarray | None = None) -> np.ndarray:
+    """ERD/ERS curves of trial-resampled data → (n_boot, channels, times).
+
+    Each channel is resampled from its own clean trials (the same trials for
+    ``ref_power``). Percentiles give the 95 % interval, the peak of every curve
+    the uncertainty of peak value and latency.
+    """
+    rng = np.random.default_rng(seed)
+    ref = power if ref_power is None else ref_power
+    out = np.full((n_boot,) + power.shape[1:], np.nan)
+    for c in range(power.shape[1]):
+        good = np.flatnonzero(np.isfinite(ref[:, c, 0]))
+        if len(good) < 2:
+            continue
+        for b in range(n_boot):
+            k = good[rng.integers(0, len(good), len(good))]
+            out[b, c] = erd_ers(power[k][:, [c]], times, reference,
+                                None if ref_power is None else ref_power[k][:, [c]], ref_times)[0]
+    return out
+
+
+def erd_ers_peaks(curve: np.ndarray, boot: np.ndarray, times: np.ndarray,
+                  window: tuple[float, float] = (0.0, 1.0)) -> list[dict]:
+    """Strongest ERD (minimum) and ERS (maximum) per channel inside ``window``.
+
+    Value [%] and latency [ms] with 95 % bootstrap intervals (peak searched in each
+    bootstrap curve). A peak whose value interval includes 0 is not distinguishable
+    from no change.
+    """
+    from ps_eeg.analysis.eeg import CHANNELS
+
+    m = (times >= window[0]) & (times <= window[1])
+    rows = []
+    for c, ch in enumerate(CHANNELS.values()):
+        for kind, pick in [("ERD", np.argmin), ("ERS", np.argmax)]:
+            if not np.isfinite(curve[c, m]).any():
+                continue
+            i = pick(curve[c, m])
+            valid = boot[:, c, m][np.isfinite(boot[:, c, m]).all(axis=1)]
+            bi = pick(valid, axis=1)
+            bv = valid[np.arange(len(valid)), bi]
+            rows.append({"channel": ch, "type": kind, "peak_%": curve[c, m][i],
+                         "peak_ci_low": np.percentile(bv, 2.5), "peak_ci_high": np.percentile(bv, 97.5),
+                         "latency_ms": times[m][i] * 1e3,
+                         "lat_ci_low": np.percentile(times[m][bi], 2.5) * 1e3,
+                         "lat_ci_high": np.percentile(times[m][bi], 97.5) * 1e3})
+    return rows

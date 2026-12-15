@@ -13,6 +13,8 @@ COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600"]
 NOISE = "0.55"
 #: Component window tint by expected polarity (−1 negative, +1 positive).
 COMPONENT_COLORS = {-1: "#7b4fc9", +1: "#2a9d3f"}
+#: Background tints for power increase (ERS) and decrease (ERD).
+ERS_COLOR, ERD_COLOR = "#c0392b", "#1f5fa8"
 
 #: Panel position (row, column) that mirrors the head seen from above.
 LAYOUT = {"AF7": (0, 0), "AF8": (0, 1), "TP9": (1, 0), "TP10": (1, 1)}
@@ -195,34 +197,39 @@ def plot_ersp(times: np.ndarray, freqs: np.ndarray, maps: np.ndarray, title: str
 
 
 def plot_band_courses(times: np.ndarray, conditions: dict[str, np.ndarray], title: str,
-                      baseline: tuple[float, float], n_boot: int = 1000, n_perm: int = 1000,
-                      event: str = "stimulus"):
+                      baseline: tuple[float, float] | None, n_boot: int = 1000, n_perm: int = 1000,
+                      event: str = "stimulus", noise: np.ndarray | None = None):
     """Band power over time (single-trial dB, trials × channels × times) per condition.
 
     Coloured band: 95 % bootstrap CI over trials. Grey band: noise floor = ±2σ of the
     mean course inside the baseline window (how much it fluctuates without a stimulus);
-    grey bar at the top: baseline window.
-    Black bar at the bottom: cluster p < 0.05 between the first two conditions.
+    grey bar at the top: baseline window (only if it lies on this time axis).
+    ``noise`` (one value per channel) replaces the noise floor, e.g. for response-locked
+    data whose baseline lies before the stimulus and not on this axis.
+    Black bar at the bottom: cluster p < 0.05, only drawn for exactly two conditions.
     """
     from ps_eeg.analysis.tf import cluster_test_nd
 
     fig, axes = _axes(title)
     names = list(conditions)
     ms = times * 1e3
-    bl = (times >= baseline[0]) & (times < baseline[1])
     for c, ch in enumerate(CHANNELS.values()):
         ax = axes[ch]
-        noise = 2 * np.nanstd(np.nanmean(conditions[names[0]][:, c], axis=0)[bl])
-        ax.axhspan(-noise, noise, color=NOISE, alpha=0.15, linewidth=0,
+        if noise is not None:
+            nf = noise[c]
+        else:
+            bl = (times >= baseline[0]) & (times < baseline[1])
+            nf = 2 * np.nanstd(np.nanmean(conditions[names[0]][:, c], axis=0)[bl])
+            ax.axvspan(baseline[0] * 1e3, baseline[1] * 1e3, ymin=0.97, color=NOISE,
+                       label="baseline window" if c == 0 else None)
+        ax.axhspan(-nf, nf, color=NOISE, alpha=0.15, linewidth=0,
                    label="noise floor (±2σ in baseline)" if c == 0 else None)
-        ax.axvspan(baseline[0] * 1e3, baseline[1] * 1e3, ymin=0.97, color=NOISE,
-                   label="baseline window" if c == 0 else None)
         for i, (name, x) in enumerate(conditions.items()):
             n = int(np.isfinite(x[:, c, 0]).sum())
             lo, hi = bootstrap_ci(x[:, [c]], n_boot=n_boot)[:, 0]
             ax.fill_between(ms, lo, hi, color=COLORS[i], alpha=0.2, linewidth=0)
             ax.plot(ms, np.nanmean(x[:, c], axis=0), color=COLORS[i], linewidth=1.5, label=f"{name} (n={n})")
-        if len(names) >= 2:
+        if len(names) == 2:
             mask, _ = cluster_test_nd(conditions[names[0]][:, c], conditions[names[1]][:, c], n_perm=n_perm)
             labels, n_clusters = ndimage.label(mask)
             for lab in range(1, n_clusters + 1):
@@ -236,5 +243,47 @@ def plot_band_courses(times: np.ndarray, conditions: dict[str, np.ndarray], titl
         if LAYOUT[ch][0] == 1:
             ax.set_xlabel(f"time after {event} [ms]")
         ax.legend(frameon=False, fontsize=7, loc="lower left")
+    fig.tight_layout()
+    return fig
+
+
+def plot_erd_ers(times: np.ndarray, conditions: dict[str, tuple[np.ndarray, np.ndarray]], title: str,
+                 reference: tuple[float, float] | None, event: str = "stimulus"):
+    """ERD/ERS [%] per channel and condition, laid out like the head.
+
+    ``conditions``: label → (curve (channels, times), bootstrap curves (n_boot, channels, times)).
+    Background: light red above 0 = ERS (more power than in the reference),
+    light blue below 0 = ERD (less power). Coloured band: 95 % bootstrap interval.
+    Grey bar at the top: reference window (if it lies on this time axis).
+    Each panel has its own y-scale: percent values of a channel with a strong artefact
+    (thousands of %) would otherwise flatten the other channels.
+    """
+    fig, axes = _axes(title, sharey=False)
+    ms = times * 1e3
+    for c, ch in enumerate(CHANNELS.values()):
+        ax = axes[ch]
+        for i, (name, (curve, boot)) in enumerate(conditions.items()):
+            lo, hi = np.nanpercentile(boot[:, c], [2.5, 97.5], axis=0)
+            ax.fill_between(ms, lo, hi, color=COLORS[i], alpha=0.2, linewidth=0)
+            ax.plot(ms, curve[c], color=COLORS[i], linewidth=1.5, label=name)
+        if reference is not None:
+            ax.axvspan(reference[0] * 1e3, reference[1] * 1e3, ymin=0.97, color=NOISE,
+                       label="reference window" if c == 0 else None)
+        ax.axvline(0, color="k", linewidth=0.8)
+        ax.axhline(0, color="k", linewidth=0.8)
+        ax.set_title(ch, loc="left", fontsize=10)
+        ax.set_xlim(ms[0], ms[-1])
+        ax.set_ylabel("ERD/ERS [%]")
+        if LAYOUT[ch][0] == 1:
+            ax.set_xlabel(f"time after {event} [ms]")
+        ax.legend(frameon=False, fontsize=7, loc="lower left")
+    for ax in axes.values():  # shade once the final limits are known
+        lo, hi = ax.get_ylim()
+        lo, hi = min(lo, -10.0), max(hi, 10.0)
+        ax.axhspan(0, hi, color=ERS_COLOR, alpha=0.06, linewidth=0, zorder=0)
+        ax.axhspan(lo, 0, color=ERD_COLOR, alpha=0.06, linewidth=0, zorder=0)
+        ax.text(0.995, 0.97, "ERS", transform=ax.transAxes, ha="right", va="top", fontsize=8, color=ERS_COLOR)
+        ax.text(0.995, 0.03, "ERD", transform=ax.transAxes, ha="right", va="bottom", fontsize=8, color=ERD_COLOR)
+        ax.set_ylim(lo, hi)
     fig.tight_layout()
     return fig

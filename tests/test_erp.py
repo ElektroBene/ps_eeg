@@ -107,3 +107,17 @@ def test_pair_runs_skips_hidden_and_foreign_files(tmp_path):
     assert runs["run"].tolist() == ["experiment_01"]
     assert runs["eeg"].iloc[0].name == "muse.csv"
     assert any("stray_muse.csv" in str(w.message) for w in caught)
+
+
+def test_erd_ers_percent_of_doubled_amplitude():
+    from ps_eeg.analysis import tf
+
+    fs = 256.0
+    t = np.arange(-1, 2, 1 / fs)
+    rng = np.random.default_rng(0)
+    gain = np.where((t > 0.3) & (t < 0.9), 2.0, 1.0)          # amplitude ×2 → power ×4 → +300 %
+    ep = rng.normal(size=(60, 4, len(t))) * gain
+    p = tf.band_power(ep, fs, (8, 12))
+    curve = tf.erd_ers(p, t, (-0.5, -0.1))
+    assert 200 < curve[:, (t > 0.5) & (t < 0.7)].mean() < 400
+    assert abs(curve[:, (t >= -0.5) & (t < -0.1)].mean()) < 1e-6
