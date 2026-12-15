@@ -57,3 +57,28 @@ def test_cluster_test_finds_injected_effect():
     a[:, 40:60] += 1.5
     clusters = [c for c in eeg.cluster_test(a, b, n_perm=200) if c["p"] < 0.05]
     assert len(clusters) == 1 and 35 <= clusters[0]["start"] <= 45
+
+
+def test_morlet_power_peaks_at_signal_frequency_and_baseline_db_is_zero():
+    from ps_eeg.analysis import tf
+
+    fs, freqs = 256.0, tf.default_freqs(3, 40, 30)
+    t = np.arange(-1, 2, 1 / fs)
+    rng = np.random.default_rng(0)
+    ep = np.sin(2 * np.pi * 10 * t)[None, None] + 0.1 * rng.normal(size=(20, 4, len(t)))
+    power = tf.morlet_power(ep, fs, freqs, tf.n_cycles(freqs))
+    mid = len(t) // 2
+    assert abs(freqs[np.argmax(power[0, 0, :, mid])] - 10) < 1.0
+    db = tf.single_trial_db(power, t, (-0.5, -0.1))
+    m = (t >= -0.5) & (t < -0.1)
+    assert np.allclose(db[..., m].mean(axis=-1), 0, atol=1e-4)
+
+
+def test_realign_reads_each_trial_at_its_own_shift():
+    from ps_eeg.analysis import tf
+
+    times = np.arange(10) * 0.1
+    x = np.tile(np.arange(10.0), (2, 1))
+    new_t, y = tf.realign(x, times, np.array([0.3, 0.5]), -0.1, 0.1)
+    assert np.allclose(new_t, [-0.1, 0, 0.1])
+    assert y[0].tolist() == [2, 3, 4] and y[1].tolist() == [4, 5, 6]

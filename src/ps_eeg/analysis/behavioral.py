@@ -99,3 +99,36 @@ def load_trials(paths: list[Path]) -> pd.DataFrame:
     """Trial tables of several event logs, concatenated. ``run`` = file stem."""
     tables = [trial_table(load_event_log(p), run=Path(p).stem) for p in paths]
     return pd.concat(tables, ignore_index=True)
+
+
+def comparisons(trials: pd.DataFrame, paradigm: str) -> list[tuple[str, dict[str, np.ndarray]]]:
+    """Condition contrasts for one paradigm, built from what was recorded.
+
+    Returns ``(title, {label: boolean mask over trials})`` pairs:
+    black/white → white onset vs. black onset; otherwise each stimulus (up to 4);
+    with key presses → hit vs. correct rejection; with passive and response runs
+    of the same paradigm → target with vs. without task.
+    """
+    def sel(**query):
+        m = np.ones(len(trials), bool)
+        for col, val in query.items():
+            m &= trials[col].isin(val if isinstance(val, list) else [val]).to_numpy()
+        return m
+
+    p = sel(paradigm=paradigm)
+    out = []
+    if paradigm == "black_white":
+        out.append(("Luminance change", {"white onset (dark→bright)": p & sel(stimulus="white"),
+                                         "black onset (bright→dark)": p & sel(stimulus="black")}))
+    else:
+        stimuli = sorted(trials.loc[p, "stimulus"].unique())[:4]
+        out.append(("Per stimulus", {s: p & sel(stimulus=s) for s in stimuli}))
+    if (p & sel(task="response")).any():
+        out.append(("Target vs. non-target (correct trials)",
+                    {"target (hit)": p & sel(outcome="hit"),
+                     "non-target (correct rejection)": p & sel(outcome="correct_rejection")}))
+    tgt_passive = p & sel(task="passive", is_target=True)
+    if (p & sel(outcome="hit")).sum() >= 5 and tgt_passive.sum() >= 5:
+        out.append(("Target with vs. without task",
+                    {"target, with key press": p & sel(outcome="hit"), "target, passive": tgt_passive}))
+    return out

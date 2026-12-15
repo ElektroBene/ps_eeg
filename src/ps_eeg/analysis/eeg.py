@@ -21,6 +21,7 @@ from scipy import stats
 from scipy.signal import butter, iirnotch, sosfiltfilt, filtfilt
 
 from ps_eeg.common.loading import load_event_log, load_muse_eeg
+from ps_eeg.common.timing.synchronization import NOMINAL_FS
 
 #: Muse S electrode order in the CSV (ch1…ch4).
 CHANNELS = {"ch1": "TP9", "ch2": "AF7", "ch3": "AF8", "ch4": "TP10"}
@@ -114,8 +115,12 @@ def epochs(t: np.ndarray, x: np.ndarray, fs: float, events_unix: np.ndarray,
     = 2 ms); the epoch covers samples n_k + round(tmin·fs) … n_k + round(tmax·fs).
     Returns ``(times, ep)`` with ep of shape (trials, channels, times); epochs that
     do not fit into the recording are NaN.
+
+    The number of samples is fixed by the nominal 256 Hz, so epochs of recordings
+    with slightly different fitted rates can be stacked; their sample times differ
+    by < 0.25 % of τ (≤ 2 ms at τ = 0.8 s, ≤ 5 ms at 2 s).
     """
-    lags = np.arange(round(tmin * fs), round(tmax * fs) + 1)
+    lags = round(tmin * fs) + np.arange(round((tmax - tmin) * NOMINAL_FS) + 1)
     idx = np.searchsorted(t, events_unix)
     idx = np.clip(idx, 1, len(t) - 1)
     idx -= (events_unix - t[idx - 1]) < (t[idx] - events_unix)  # nearest sample

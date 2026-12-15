@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import matplotlib.pyplot as plt
 import numpy as np
+from scipy import ndimage
 
 from ps_eeg.analysis.eeg import CHANNELS, COMPONENTS, bootstrap_ci, cluster_test, erp, plus_minus
 
@@ -157,4 +158,83 @@ def plot_erp_image(times: np.ndarray, ep: np.ndarray, title: str, order: np.ndar
         if LAYOUT[ch][0] == 1:
             ax.set_xlabel("time after stimulus [ms]")
     fig.colorbar(im, ax=list(axes.values()), label="µV", shrink=0.8)
+    return fig
+
+
+def plot_ersp(times: np.ndarray, freqs: np.ndarray, maps: np.ndarray, title: str,
+              significant: np.ndarray | None = None, vlim: float | None = None, event: str = "stimulus"):
+    """ERSP heat maps (channels, freqs, times) in dB, panels laid out like the head.
+
+    Red = more power than in the baseline (ERS), blue = less (ERD), white = 0 dB.
+    Log frequency axis; black contours enclose significant clusters (p < 0.05).
+    Dotted white lines: band limits of theta/alpha/beta.
+    """
+    from ps_eeg.analysis.tf import BANDS
+
+    fig, axes = _axes(title)
+    lim = vlim or max(1.0, float(np.nanpercentile(np.abs(maps), 99)))
+    for c, ch in enumerate(CHANNELS.values()):
+        ax = axes[ch]
+        im = ax.pcolormesh(times * 1e3, freqs, maps[c], cmap="RdBu_r", vmin=-lim, vmax=lim, shading="nearest")
+        if significant is not None and significant[c].any():
+            ax.contour(times * 1e3, freqs, significant[c].astype(float), levels=[0.5], colors="k", linewidths=1)
+        for name, (lo, hi) in BANDS.items():
+            ax.axhline(lo, color="w", linestyle=":", linewidth=0.7)
+            ax.text(times[-1] * 1e3, np.sqrt(lo * hi), f" {name}", fontsize=7, va="center", ha="left",
+                    clip_on=False)
+        ax.axvline(0, color="k", linewidth=0.8)
+        ax.set_yscale("log")
+        ax.set_yticks([4, 8, 13, 20, 30, 40], ["4", "8", "13", "20", "30", "40"])
+        ax.yaxis.set_minor_formatter(plt.NullFormatter())
+        ax.set_title(ch, loc="left", fontsize=10)
+        ax.set_ylabel("frequency [Hz]")
+        if LAYOUT[ch][0] == 1:
+            ax.set_xlabel(f"time after {event} [ms]")
+    fig.colorbar(im, ax=list(axes.values()), label="ERSP [dB]", shrink=0.8)
+    return fig
+
+
+def plot_band_courses(times: np.ndarray, conditions: dict[str, np.ndarray], title: str,
+                      baseline: tuple[float, float], n_boot: int = 1000, n_perm: int = 1000,
+                      event: str = "stimulus"):
+    """Band power over time (single-trial dB, trials × channels × times) per condition.
+
+    Coloured band: 95 % bootstrap CI over trials. Grey band: noise floor = ±2σ of the
+    mean course inside the baseline window (how much it fluctuates without a stimulus);
+    grey bar at the top: baseline window.
+    Black bar at the bottom: cluster p < 0.05 between the first two conditions.
+    """
+    from ps_eeg.analysis.tf import cluster_test_nd
+
+    fig, axes = _axes(title)
+    names = list(conditions)
+    ms = times * 1e3
+    bl = (times >= baseline[0]) & (times < baseline[1])
+    for c, ch in enumerate(CHANNELS.values()):
+        ax = axes[ch]
+        noise = 2 * np.nanstd(np.nanmean(conditions[names[0]][:, c], axis=0)[bl])
+        ax.axhspan(-noise, noise, color=NOISE, alpha=0.15, linewidth=0,
+                   label="noise floor (±2σ in baseline)" if c == 0 else None)
+        ax.axvspan(baseline[0] * 1e3, baseline[1] * 1e3, ymin=0.97, color=NOISE,
+                   label="baseline window" if c == 0 else None)
+        for i, (name, x) in enumerate(conditions.items()):
+            n = int(np.isfinite(x[:, c, 0]).sum())
+            lo, hi = bootstrap_ci(x[:, [c]], n_boot=n_boot)[:, 0]
+            ax.fill_between(ms, lo, hi, color=COLORS[i], alpha=0.2, linewidth=0)
+            ax.plot(ms, np.nanmean(x[:, c], axis=0), color=COLORS[i], linewidth=1.5, label=f"{name} (n={n})")
+        if len(names) >= 2:
+            mask, _ = cluster_test_nd(conditions[names[0]][:, c], conditions[names[1]][:, c], n_perm=n_perm)
+            labels, n_clusters = ndimage.label(mask)
+            for lab in range(1, n_clusters + 1):
+                idx = np.flatnonzero(labels == lab)
+                ax.axvspan(ms[idx[0]], ms[idx[-1]], ymin=0, ymax=0.03, color="k")
+        ax.axvline(0, color="k", linewidth=0.8)
+        ax.axhline(0, color="k", linewidth=0.5)
+        ax.set_title(ch, loc="left", fontsize=10)
+        ax.set_xlim(ms[0], ms[-1])
+        ax.set_ylabel("power [dB]")
+        if LAYOUT[ch][0] == 1:
+            ax.set_xlabel(f"time after {event} [ms]")
+        ax.legend(frameon=False, fontsize=7, loc="lower left")
+    fig.tight_layout()
     return fig
