@@ -18,6 +18,17 @@ from ps_eeg.common.timing.synchronization import fit_clock
 EEG_CHANNELS = ["ch1", "ch2", "ch3", "ch4"]
 
 
+def list_csv(directory: str | Path) -> list[Path]:
+    """All ``*.csv`` files below ``directory``, sorted, without hidden files.
+
+    macOS writes hidden companion files (``._name.csv``, AppleDouble) next to every
+    file on external drives formatted with exFAT/FAT. They match ``*.csv`` but are
+    not CSV data, so they are skipped here, as are other names starting with ``.``.
+    """
+    return sorted(p for p in Path(directory).rglob("*.csv")
+                  if not any(part.startswith(".") for part in p.relative_to(directory).parts))
+
+
 def load_muse_eeg(path: str | Path) -> pd.DataFrame:
     """Load a Muse CSV export and return only the EEG packets.
 
