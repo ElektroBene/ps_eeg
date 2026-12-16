@@ -163,7 +163,9 @@ def reject(ep: np.ndarray, threshold_uv: float = 100.0) -> np.ndarray:
     max_τ e(τ) − min_τ e(τ) exceeds ``threshold_uv`` (blinks, movement, bad contact).
     Per channel, so a noisy temporal electrode does not remove frontal trials.
     """
-    ptp = np.nanmax(ep, axis=-1) - np.nanmin(ep, axis=-1)
+    with warnings.catch_warnings():          # all-NaN epochs (outside the recording) → dropped below
+        warnings.simplefilter("ignore", RuntimeWarning)
+        ptp = np.nanmax(ep, axis=-1) - np.nanmin(ep, axis=-1)
     return np.isfinite(ptp) & (ptp <= threshold_uv)
 
 

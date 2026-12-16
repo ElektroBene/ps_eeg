@@ -143,9 +143,14 @@ def plot_erp_image(times: np.ndarray, ep: np.ndarray, title: str, order: np.ndar
     order = np.arange(len(ep)) if order is None else np.argsort(order, kind="stable")
     fig, axes = _axes(title, sharey=False)
     lim = vlim or np.nanpercentile(np.abs(ep), 95)
+    im = None
     for c, ch in enumerate(CHANNELS.values()):
         ax = axes[ch]
         rows = [k for k in order if np.isfinite(ep[k, c, 0])]
+        ax.set_title(ch, loc="left", fontsize=10)
+        if not rows:                                     # e.g. TP10 railing in every trial
+            ax.text(0.5, 0.5, "no clean trials", transform=ax.transAxes, ha="center", color="0.4")
+            continue
         img = ep[rows, c]
         if smooth > 1 and len(img) >= smooth:
             kernel = np.ones(smooth) / smooth
@@ -155,11 +160,11 @@ def plot_erp_image(times: np.ndarray, ep: np.ndarray, title: str, order: np.ndar
         if markers_s is not None:
             ax.plot(markers_s[rows] * 1e3, np.arange(len(rows)) + 0.5, ".", color="k", ms=3)
         ax.axvline(0, color="k", linewidth=0.8)
-        ax.set_title(ch, loc="left", fontsize=10)
         ax.set_ylabel("trial (sorted)")
         if LAYOUT[ch][0] == 1:
             ax.set_xlabel("time after stimulus [ms]")
-    fig.colorbar(im, ax=list(axes.values()), label="µV", shrink=0.8)
+    if im is not None:
+        fig.colorbar(im, ax=list(axes.values()), label="µV", shrink=0.8)
     return fig
 
 

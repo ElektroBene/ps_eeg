@@ -18,6 +18,8 @@ d_k has mean 0, so it can be tested directly against 0.
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 from scipy import ndimage, stats
 from scipy.signal import butter, fftconvolve, hilbert, sosfiltfilt
@@ -59,7 +61,8 @@ def morlet_transform(ep: np.ndarray, fs: float, freqs: np.ndarray, cycles: np.nd
     out = np.empty(ep.shape[:2] + (len(freqs), ep.shape[-1]), dtype=np.complex64)
     for i, (f, n) in enumerate(zip(freqs, cycles)):
         sigma_t = n / (2 * np.pi * f)
-        t = np.arange(-3.5 * sigma_t, 3.5 * sigma_t, 1 / fs)
+        half = int(np.ceil(3.5 * sigma_t * fs))
+        t = np.arange(-half, half + 1) / fs          # odd length, centred on t = 0 → no time shift
         w = np.exp(2j * np.pi * f * t) * np.exp(-t ** 2 / (2 * sigma_t ** 2))
         w /= np.sqrt(np.sum(np.abs(w) ** 2))
         out[:, :, i] = fftconvolve(x, w[None, None], mode="same", axes=-1)
@@ -87,7 +90,9 @@ def ersp(db: np.ndarray) -> np.ndarray:
 def band_course(db: np.ndarray, freqs: np.ndarray, band: tuple[float, float]) -> np.ndarray:
     """Mean single-trial dB inside a band: (trials, ch, freqs, times) → (trials, ch, times)."""
     m = (freqs >= band[0]) & (freqs <= band[1])
-    return np.nanmean(db[:, :, m], axis=2)
+    with warnings.catch_warnings():          # rejected trials are all-NaN and stay NaN
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmean(db[:, :, m], axis=2)
 
 
 def cluster_test_nd(a: np.ndarray, b: np.ndarray | None = None, n_perm: int = 1000,
@@ -252,11 +257,11 @@ def erd_ers_peaks(curve: np.ndarray, boot: np.ndarray, times: np.ndarray,
             valid = boot[:, c, m][np.isfinite(boot[:, c, m]).all(axis=1)]
             bi = pick(valid, axis=1)
             bv = valid[np.arange(len(valid)), bi]
+            ci = (lambda v: np.percentile(v, [2.5, 97.5])) if len(valid) else (lambda v: (np.nan, np.nan))
+            (vlo, vhi), (llo, lhi) = ci(bv), ci(times[m][bi] * 1e3)    # NaN if < 2 clean trials
             rows.append({"channel": ch, "type": kind, "peak_%": curve[c, m][i],
-                         "peak_ci_low": np.percentile(bv, 2.5), "peak_ci_high": np.percentile(bv, 97.5),
-                         "latency_ms": times[m][i] * 1e3,
-                         "lat_ci_low": np.percentile(times[m][bi], 2.5) * 1e3,
-                         "lat_ci_high": np.percentile(times[m][bi], 97.5) * 1e3})
+                         "peak_ci_low": vlo, "peak_ci_high": vhi, "latency_ms": times[m][i] * 1e3,
+                         "lat_ci_low": llo, "lat_ci_high": lhi})
     return rows
 
 
