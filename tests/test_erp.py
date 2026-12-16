@@ -121,3 +121,27 @@ def test_erd_ers_percent_of_doubled_amplitude():
     curve = tf.erd_ers(p, t, (-0.5, -0.1))
     assert 200 < curve[:, (t > 0.5) & (t < 0.7)].mean() < 400
     assert abs(curve[:, (t >= -0.5) & (t < -0.1)].mean()) < 1e-6
+
+
+def test_itc_bias_threshold_and_ppc_under_random_phase():
+    from ps_eeg.analysis import tf
+    rng = np.random.default_rng(1)
+    for n in (16, 38):
+        u = np.exp(1j * rng.uniform(0, 2 * np.pi, (n, 4000)))
+        values = tf.itc(u)
+        # mean ITC of random phases ≈ sqrt(π/4N), ≈ 5 % of points above the threshold
+        assert abs(values.mean() - tf.itc_bias(n)) < 0.01
+        assert 0.03 < np.mean(values > tf.itc_threshold(n)) < 0.07
+        assert abs(tf.ppc(u).mean()) < 0.005
+    assert np.isclose(tf.itc_threshold(16), 0.43, atol=0.01)
+    assert np.isclose(tf.itc_threshold(38), 0.28, atol=0.01)
+
+
+def test_itc_cluster_test_finds_phase_locked_patch():
+    from ps_eeg.analysis import tf
+    rng = np.random.default_rng(2)
+    phase = rng.uniform(0, 2 * np.pi, (20, 10, 60))
+    phase[:, 3:6, 20:35] = 0.5 + rng.normal(0, 0.4, (20, 3, 15))   # common phase
+    mask, clusters = tf.itc_cluster_test(np.exp(1j * phase), n_perm=200)
+    assert mask[3:6, 20:35].mean() > 0.8
+    assert mask.sum() - mask[3:6, 20:35].sum() < 10

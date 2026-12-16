@@ -48,22 +48,28 @@ def resolution(freqs: np.ndarray, cycles: np.ndarray) -> tuple[np.ndarray, np.nd
     return sigma_t, 1 / (2 * np.pi * sigma_t)
 
 
-def morlet_power(ep: np.ndarray, fs: float, freqs: np.ndarray, cycles: np.ndarray) -> np.ndarray:
-    """Wavelet power of every epoch: (trials, channels, times) → (trials, channels, freqs, times).
+def morlet_transform(ep: np.ndarray, fs: float, freqs: np.ndarray, cycles: np.ndarray) -> np.ndarray:
+    """Complex wavelet coefficients W_k(f, t) = (e_k * w_f)(t).
 
-    Wavelets are normalised to unit energy (Σ|w|² = 1), so a sine of amplitude a
-    gives about the same power at every frequency. Rejected (NaN) epochs stay NaN.
+    (trials, channels, times) → (trials, channels, freqs, times), complex64.
+    Wavelets are normalised to unit energy (Σ|w|² = 1). Rejected (NaN) epochs stay NaN.
+    |W|² is the power (ERSP), W/|W| the phase (ITC).
     """
     x = np.nan_to_num(ep)
-    out = np.empty(ep.shape[:2] + (len(freqs), ep.shape[-1]), dtype=np.float32)
+    out = np.empty(ep.shape[:2] + (len(freqs), ep.shape[-1]), dtype=np.complex64)
     for i, (f, n) in enumerate(zip(freqs, cycles)):
         sigma_t = n / (2 * np.pi * f)
         t = np.arange(-3.5 * sigma_t, 3.5 * sigma_t, 1 / fs)
         w = np.exp(2j * np.pi * f * t) * np.exp(-t ** 2 / (2 * sigma_t ** 2))
         w /= np.sqrt(np.sum(np.abs(w) ** 2))
-        out[:, :, i] = np.abs(fftconvolve(x, w[None, None], mode="same", axes=-1)) ** 2
+        out[:, :, i] = fftconvolve(x, w[None, None], mode="same", axes=-1)
     out[~np.isfinite(ep[..., 0])] = np.nan
     return out
+
+
+def morlet_power(ep: np.ndarray, fs: float, freqs: np.ndarray, cycles: np.ndarray) -> np.ndarray:
+    """Wavelet power |W|²: (trials, channels, times) → (trials, channels, freqs, times)."""
+    return (np.abs(morlet_transform(ep, fs, freqs, cycles)) ** 2).astype(np.float32)
 
 
 def single_trial_db(power: np.ndarray, times: np.ndarray, window: tuple[float, float]) -> np.ndarray:
@@ -156,7 +162,7 @@ def realign(x: np.ndarray, times: np.ndarray, shift_s: np.ndarray, tmin: float, 
     """
     dt = times[1] - times[0]
     lags = np.arange(round(tmin / dt), round(tmax / dt) + 1)
-    y = np.full(x.shape[:-1] + (len(lags),), np.nan, dtype=float)
+    y = np.full(x.shape[:-1] + (len(lags),), np.nan, dtype=np.result_type(x.dtype, float))
     for k, s in enumerate(shift_s):
         if not np.isfinite(s):
             continue
@@ -252,3 +258,141 @@ def erd_ers_peaks(curve: np.ndarray, boot: np.ndarray, times: np.ndarray,
                          "lat_ci_low": np.percentile(times[m][bi], 2.5) * 1e3,
                          "lat_ci_high": np.percentile(times[m][bi], 97.5) * 1e3})
     return rows
+
+
+# ------------------------------------------------------------------- ITC
+
+def unit_phase(coef: np.ndarray) -> np.ndarray:
+    """Phase as unit vectors u_k = W_k / |W_k| (amplitude removed)."""
+    return coef / np.abs(coef)
+
+
+def itc(u: np.ndarray) -> np.ndarray:
+    """Inter-trial coherence ITC = |1/N Σ_k u_k| over clean trials → (…) without trial axis.
+
+    0 = random phase across trials, 1 = identical phase in every trial.
+    """
+    return np.abs(np.nanmean(u, axis=0))
+
+
+def n_clean(u: np.ndarray) -> np.ndarray:
+    """Number of clean trials per channel: (trials, channels, …) → (channels,)."""
+    return np.isfinite(u.reshape(u.shape[0], u.shape[1], -1)[..., 0]).sum(axis=0)
+
+
+def itc_bias(n: int | np.ndarray) -> np.ndarray:
+    """Expected ITC for random phases: E[ITC] ≈ sqrt(π / 4N) (≈ 0.89/√N)."""
+    return np.sqrt(np.pi / (4 * np.asarray(n, float)))
+
+
+def rayleigh_p(itc_value: np.ndarray, n: int | np.ndarray) -> np.ndarray:
+    """Rayleigh test p-value for uniform phases (Zar 1999, small-sample formula).
+
+    R = N·ITC, p ≈ exp(√(1 + 4N + 4(N² − R²)) − (1 + 2N)).
+    """
+    n = np.asarray(n, float)
+    r = n * np.asarray(itc_value)
+    return np.clip(np.exp(np.sqrt(1 + 4 * n + 4 * (n ** 2 - r ** 2)) - (1 + 2 * n)), 0, 1)
+
+
+def itc_threshold(n: int | np.ndarray, alpha: float = 0.05) -> np.ndarray:
+    """ITC above which a single point is significant (Rayleigh, uncorrected).
+
+    Solved numerically from :func:`rayleigh_p`; ≈ sqrt(−ln α / N) for large N.
+    """
+    grid = np.linspace(0, 1, 10001)
+    return np.array([grid[np.argmax(rayleigh_p(grid, k) < alpha)] for k in np.atleast_1d(n)]).squeeze()
+
+
+def ppc(u: np.ndarray) -> np.ndarray:
+    """Pairwise phase consistency (Vinck et al. 2010), unbiased version of ITC²:
+
+    PPC = (N² · ITC² − N) / (N (N − 1)) = (|Σ u_k|² − N) / (N (N − 1)).
+    Expected value 0 for random phases whatever N is, so conditions with different
+    trial numbers can be compared (ITC itself is larger for fewer trials).
+    """
+    good = np.isfinite(u.reshape(len(u), -1)[:, 0])
+    u = u[good]
+    n = len(u)
+    if n < 2:
+        return np.full(u.shape[1:], np.nan)
+    return (np.abs(u.sum(axis=0)) ** 2 - n) / (n * (n - 1))
+
+
+def itc_cluster_test(u: np.ndarray, n_perm: int = 1000, alpha: float = 0.05,
+                     seed: int = 0) -> tuple[np.ndarray, list[dict]]:
+    """Cluster test for ITC > chance for one channel: u is trials × freqs × times (unit phases).
+
+    Points with Rayleigh p < alpha form clusters, mass = Σ Rayleigh Z (Z = N·ITC²).
+    Null: each trial's phase vector multiplied by a random ±1 (a rotation by 0 or π),
+    which leaves random phases unchanged but destroys a common phase.
+    Returns the mask of clusters with p < 0.05 and all clusters.
+    """
+    u = u[np.isfinite(u.reshape(len(u), -1)[:, 0])]
+    n = len(u)
+    if n < 5:
+        return np.zeros(u.shape[1:], bool), []
+    z_crit = n * itc_threshold(n, alpha) ** 2
+    rng = np.random.default_rng(seed)
+
+    def clusters(v):
+        z = n * itc(v) ** 2
+        labels, k = ndimage.label(z > z_crit)
+        return [(labels == i, z[labels == i].sum()) for i in range(1, k + 1)]
+
+    observed = clusters(u)
+    mask = np.zeros(u.shape[1:], bool)
+    if not observed:
+        return mask, []
+    flip = (1,) * (u.ndim - 1)
+    null = np.array([max((m for _, m in clusters(u * rng.choice([-1.0, 1.0], n).reshape((-1,) + flip))),
+                         default=0.0) for _ in range(n_perm)])
+    result = []
+    for region, mass in observed:
+        p = (np.sum(null >= mass) + 1) / (n_perm + 1)
+        result.append({"mask": region, "mass": mass, "p": p})
+        if p < 0.05:
+            mask |= region
+    return mask, result
+
+
+def ppc_difference_test(ua: np.ndarray, ub: np.ndarray, n_perm: int = 1000, alpha: float = 0.05,
+                        seed: int = 0) -> tuple[np.ndarray, list[dict]]:
+    """Cluster test for a PPC difference between two conditions (one channel).
+
+    Statistic D = PPC_a − PPC_b per point; the threshold is the (1 − alpha/2) quantile
+    of |D| under shuffled condition labels (pooled over points), clusters are
+    neighbouring points above it, mass = Σ D, null = largest |mass| per shuffle.
+    """
+    ua = ua[np.isfinite(ua.reshape(len(ua), -1)[:, 0])]
+    ub = ub[np.isfinite(ub.reshape(len(ub), -1)[:, 0])]
+    if len(ua) < 5 or len(ub) < 5:
+        return np.zeros(ua.shape[1:], bool), []
+    rng = np.random.default_rng(seed)
+    pooled, na = np.concatenate([ua, ub]), len(ua)
+    shuffles = []
+    for _ in range(n_perm):
+        p = rng.permutation(len(pooled))
+        shuffles.append(ppc(pooled[p[:na]]) - ppc(pooled[p[na:]]))
+    shuffles = np.array(shuffles)
+    thr = np.quantile(np.abs(shuffles[: min(200, n_perm)]), 1 - alpha / 2)
+
+    def clusters(d):
+        out = []
+        for sign in (1, -1):
+            labels, k = ndimage.label(sign * d > thr)
+            out += [(labels == i, d[labels == i].sum()) for i in range(1, k + 1)]
+        return out
+
+    observed = clusters(ppc(ua) - ppc(ub))
+    mask = np.zeros(ua.shape[1:], bool)
+    if not observed:
+        return mask, []
+    null = np.array([max((abs(m) for _, m in clusters(d)), default=0.0) for d in shuffles])
+    result = []
+    for region, mass in observed:
+        p = (np.sum(null >= abs(mass)) + 1) / (n_perm + 1)
+        result.append({"mask": region, "mass": mass, "p": p})
+        if p < 0.05:
+            mask |= region
+    return mask, result

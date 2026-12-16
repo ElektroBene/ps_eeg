@@ -287,3 +287,76 @@ def plot_erd_ers(times: np.ndarray, conditions: dict[str, tuple[np.ndarray, np.n
         ax.set_ylim(lo, hi)
     fig.tight_layout()
     return fig
+
+
+def plot_itc(times: np.ndarray, freqs: np.ndarray, maps: np.ndarray, n: np.ndarray, title: str,
+             significant: np.ndarray | None = None, vmax: float | None = None, event: str = "stimulus"):
+    """ITC heat maps (channels, freqs, times), panels laid out like the head.
+
+    White = random phase, dark blue = consistent phase. The colour bar marks the
+    chance level (bias ≈ 0.89/√N, dotted) and the Rayleigh threshold (p < 0.05
+    per point, dashed) for the smallest trial number ``n`` of the four channels.
+    Black contours: clusters significant after correction (p < 0.05).
+    """
+    from ps_eeg.analysis.tf import BANDS, itc_bias, itc_threshold
+
+    fig, axes = _axes(title)
+    top = vmax or max(0.5, float(np.nanpercentile(maps, 99.5)))
+    for c, ch in enumerate(CHANNELS.values()):
+        ax = axes[ch]
+        im = ax.pcolormesh(times * 1e3, freqs, maps[c], cmap="Blues", vmin=0, vmax=top, shading="nearest")
+        if significant is not None and significant[c].any():
+            ax.contour(times * 1e3, freqs, significant[c].astype(float), levels=[0.5], colors="k", linewidths=1)
+        for name, (lo, hi) in BANDS.items():
+            ax.axhline(lo, color="0.5", linestyle=":", linewidth=0.7)
+            ax.text(times[-1] * 1e3, np.sqrt(lo * hi), f" {name}", fontsize=7, va="center", ha="left",
+                    clip_on=False)
+        ax.axvline(0, color="k", linewidth=0.8)
+        ax.set_yscale("log")
+        ax.set_yticks([4, 8, 13, 20, 30, 40], ["4", "8", "13", "20", "30", "40"])
+        ax.yaxis.set_minor_formatter(plt.NullFormatter())
+        ax.set_title(f"{ch} (N={int(n[c])})", loc="left", fontsize=10)
+        ax.set_ylabel("frequency [Hz]")
+        if LAYOUT[ch][0] == 1:
+            ax.set_xlabel(f"time after {event} [ms]")
+    cb = fig.colorbar(im, ax=list(axes.values()), label="ITC", shrink=0.8)
+    n_min = int(np.min(n))
+    cb.ax.axhline(itc_bias(n_min), color="k", linestyle=":", linewidth=1.5)
+    cb.ax.axhline(itc_threshold(n_min), color="k", linestyle="--", linewidth=1.5)
+    # labels left of the bar, so they never collide with the tick labels on the right
+    cb.ax.text(-0.15, itc_threshold(n_min), "p<.05", transform=cb.ax.get_yaxis_transform(), fontsize=7,
+               va="center", ha="right")
+    cb.ax.text(-0.15, itc_bias(n_min), "chance", transform=cb.ax.get_yaxis_transform(), fontsize=7,
+               va="center", ha="right")
+    return fig
+
+
+def plot_itc_courses(times: np.ndarray, conditions: dict[str, tuple[np.ndarray, np.ndarray]], title: str,
+                     event: str = "stimulus"):
+    """Band ITC over time per condition: label → (ITC (channels, times), N per channel).
+
+    Dotted line: chance level ≈ 0.89/√N; dashed line: Rayleigh threshold (p < 0.05
+    per point), both in the colour of the condition because they depend on N.
+    """
+    from ps_eeg.analysis.tf import itc_bias, itc_threshold
+
+    fig, axes = _axes(title)
+    ms = times * 1e3
+    for c, ch in enumerate(CHANNELS.values()):
+        ax = axes[ch]
+        for i, (name, (curve, n)) in enumerate(conditions.items()):
+            ax.plot(ms, curve[c], color=COLORS[i], linewidth=1.5, label=f"{name} (N={int(n[c])})")
+            ax.axhline(itc_threshold(int(n[c])), color=COLORS[i], linestyle="--", linewidth=0.9)
+            ax.axhline(itc_bias(int(n[c])), color=COLORS[i], linestyle=":", linewidth=0.9)
+        ax.axvline(0, color="k", linewidth=0.8)
+        ax.set_title(ch, loc="left", fontsize=10)
+        ax.set_xlim(ms[0], ms[-1])
+        ax.set_ylim(0, None)
+        ax.set_ylabel("ITC")
+        if LAYOUT[ch][0] == 1:
+            ax.set_xlabel(f"time after {event} [ms]")
+        ax.legend(frameon=False, fontsize=7, loc="upper right")
+    axes["AF7"].text(0.01, 0.97, "dashed: p < .05 (Rayleigh)   dotted: chance", transform=axes["AF7"].transAxes,
+                     fontsize=7, va="top")
+    fig.tight_layout()
+    return fig
