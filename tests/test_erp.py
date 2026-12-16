@@ -145,3 +145,13 @@ def test_itc_cluster_test_finds_phase_locked_patch():
     mask, clusters = tf.itc_cluster_test(np.exp(1j * phase), n_perm=200)
     assert mask[3:6, 20:35].mean() > 0.8
     assert mask.sum() - mask[3:6, 20:35].sum() < 10
+
+
+def test_ppc_handles_channel_wise_rejection():
+    from ps_eeg.analysis import tf
+    rng = np.random.default_rng(3)
+    u = np.exp(1j * rng.uniform(0, 2 * np.pi, (30, 4, 5, 6)))
+    u[:3, 3] = np.nan                                   # rejected only in the last channel
+    out = tf.ppc(u)
+    assert np.all(np.isfinite(out))
+    assert np.allclose(out[3], tf.ppc(u[3:, 3]))

@@ -311,12 +311,11 @@ def ppc(u: np.ndarray) -> np.ndarray:
     Expected value 0 for random phases whatever N is, so conditions with different
     trial numbers can be compared (ITC itself is larger for fewer trials).
     """
-    good = np.isfinite(u.reshape(len(u), -1)[:, 0])
-    u = u[good]
-    n = len(u)
-    if n < 2:
-        return np.full(u.shape[1:], np.nan)
-    return (np.abs(u.sum(axis=0)) ** 2 - n) / (n * (n - 1))
+    # N counted per point, so trials rejected in only one channel drop out there only
+    n = np.isfinite(u).sum(axis=0).astype(float)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out = (np.abs(np.nansum(u, axis=0)) ** 2 - n) / (n * (n - 1))
+    return np.where(n >= 2, out, np.nan)
 
 
 def itc_cluster_test(u: np.ndarray, n_perm: int = 1000, alpha: float = 0.05,
