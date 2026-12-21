@@ -98,7 +98,58 @@ def test_pair_runs_warns_on_log_without_onsets(tmp_path):
                  ).to_csv(tmp_path / "aborted.csv", index=False)
     with pytest.warns(UserWarning, match="no stimulus onsets"):
         runs = eeg.pair_runs([tmp_path / "aborted.csv"], [])
-    assert runs.empty and list(runs.columns) == ["run", "events", "eeg"]
+    assert runs.empty and list(runs.columns) == ["run", "events", "eeg", "start_unix", "end_unix"]
+
+
+# ------------------------------------------------- finding runs by date (any layout)
+
+def _layout(root, events_sub, eeg_sub, write_log, write_muse_csv, t0=1_796_047_520.0):
+    """One black/white run of 30 Nov and its recording, stored in the given subfolders."""
+    ev_dir, eeg_dir = root / "events" / events_sub, root / "eeg" / eeg_sub
+    ev_dir.mkdir(parents=True), eeg_dir.mkdir(parents=True)
+    write_log(ev_dir / "experiment_20261130T140517_433523Z.csv",            # old file name
+              [(1.0 + 5 * k, "stimulus_onset", "white" if k % 2 else "black", None) for k in range(4)],
+              targets=(), stimulus_type="color", t0=t0)
+    write_muse_csv(eeg_dir / "MuseS-F430_2026-11-30_14-05-10Z.csv", duration_s=40, t0=t0 - 10)
+    return root / "events", root / "eeg"
+
+
+@pytest.mark.parametrize("events_sub, eeg_sub", [
+    ("2026-11-30", "2026-11-30"),          # day folders (current logger)
+    ("", ""),                              # everything directly in data/events, data/eeg
+    ("", "2026-11-30"),                    # mixed
+    ("old/23_11_bis_30_11", "muse"),       # any other subfolder
+])
+def test_find_runs_independent_of_folder_layout(tmp_path, write_log, write_muse_csv, events_sub, eeg_sub):
+    events_dir, eeg_dir = _layout(tmp_path, events_sub, eeg_sub, write_log, write_muse_csv)
+    runs = eeg.find_runs("2026-11-30", events_dir, eeg_dir)
+    assert runs["run"].tolist() == ["experiment_20261130T140517_433523Z"]
+    assert runs["eeg"].iloc[0].name == "MuseS-F430_2026-11-30_14-05-10Z.csv"
+    assert eeg.require_eeg(runs).equals(runs)
+    assert eeg.find_runs("2026-11-23", events_dir, eeg_dir).empty      # day from the time stamps
+    assert len(eeg.find_runs(None, events_dir, eeg_dir)) == 1
+
+
+def test_require_eeg_explains_wrong_date(tmp_path, write_log, write_muse_csv):
+    events_dir, eeg_dir = _layout(tmp_path, "2026-11-30", "2026-11-30", write_log, write_muse_csv)
+    with pytest.raises(RuntimeError, match=r"(?s)No event log.*Days with event logs: 2026-11-30"):
+        eeg.require_eeg(eeg.find_runs("2026-12-21", events_dir, eeg_dir))
+
+
+def test_require_eeg_explains_missing_or_short_recording(tmp_path, write_log, write_muse_csv):
+    """Logs present; recording missing, on another day, or started after the first onset."""
+    events_dir, eeg_dir = _layout(tmp_path, "", "", write_log, write_muse_csv)
+    rec = eeg_dir / "MuseS-F430_2026-11-30_14-05-10Z.csv"
+    rec.unlink()
+    with pytest.raises(RuntimeError, match="No readable Muse CSV was found at all"):
+        eeg.require_eeg(eeg.find_runs("2026-11-30", events_dir, eeg_dir))
+    write_muse_csv(rec, duration_s=30, t0=1_796_047_520.0 + 8)          # starts 7 s after the 1st onset
+    with pytest.raises(RuntimeError, match=r"MuseS-F430_2026-11-30_14-05-10Z.csv .*recording starts 7.0 s after"):
+        eeg.require_eeg(eeg.find_runs("2026-11-30", events_dir, eeg_dir))
+    rec.unlink()
+    write_muse_csv(eeg_dir / "MuseS-F430_2026-11-23.csv", duration_s=30, t0=1_795_435_893.0)
+    with pytest.raises(RuntimeError, match="Days with recordings: 2026-11-23"):
+        eeg.require_eeg(eeg.find_runs("2026-11-30", events_dir, eeg_dir))
 
 
 # ------------------------------------------------------------------- filtering

@@ -70,37 +70,130 @@ def _span(path: Path) -> tuple[float, float]:
     return float(t[0]), float(t[-1])
 
 
+def _readable(paths, reader, kind):
+    """{path: reader(path)} for the files that can be read; hidden files are ignored."""
+    out = {}
+    for p in map(Path, paths):
+        if p.name.startswith("."):
+            continue
+        try:
+            out[p] = reader(p)
+        except (ValueError, KeyError, UnicodeDecodeError, pd.errors.ParserError) as err:
+            warnings.warn(f"skipped {p.name}: not readable as {kind} ({err})", stacklevel=4)
+    return out
+
+
+def _onset_span(log: pd.DataFrame) -> tuple[float, float] | None:
+    onsets = log.loc[log["event"].eq("stimulus_onset"), "event_time_unix"].dropna()
+    return None if onsets.empty else (float(onsets.min()), float(onsets.max()))
+
+
+def _pair(logs: dict, spans: dict, margin_s: float) -> pd.DataFrame:
+    rows = []
+    for ev_path, log in logs.items():
+        span = _onset_span(log)
+        if span is None:
+            warnings.warn(f"skipped {ev_path.name}: no stimulus onsets", stacklevel=3)
+            continue
+        eeg = next((p for p, (a, b) in spans.items() if a <= span[0] - margin_s and b >= span[1] + margin_s), None)
+        rows.append({"run": ev_path.stem, "events": ev_path, "eeg": eeg, "start_unix": span[0], "end_unix": span[1]})
+    runs = pd.DataFrame(rows, columns=["run", "events", "eeg", "start_unix", "end_unix"])
+    return runs.sort_values("start_unix", kind="stable").reset_index(drop=True)
+
+
 def pair_runs(event_files: list[Path], eeg_files: list[Path], margin_s: float = 1.0) -> pd.DataFrame:
     """Match every event log to the Muse CSV that covers all of its onsets.
 
-    Returns ``run``, ``events``, ``eeg`` (None if no recording covers the run).
+    Returns ``run``, ``events``, ``eeg`` (None if no recording covers the run),
+    ``start_unix``/``end_unix`` (first/last onset), sorted by time.
     Hidden files (``._*.csv`` from macOS on external drives) are ignored; files that
     are not a readable event log or Muse CSV are skipped with a warning that names
     them, so one stray file does not stop the analysis.
     """
-    def readable(paths, reader, kind):
-        out = {}
-        for p in map(Path, paths):
-            if p.name.startswith("."):
-                continue
-            try:
-                out[p] = reader(p)
-            except (ValueError, KeyError, UnicodeDecodeError, pd.errors.ParserError) as err:
-                warnings.warn(f"skipped {p.name}: not readable as {kind} ({err})", stacklevel=3)
-        return out
+    return _pair(_readable(event_files, load_event_log, "event log"),
+                 _readable(eeg_files, _span, "Muse EEG CSV"), margin_s)
 
-    spans = readable(eeg_files, _span, "Muse EEG CSV")
-    logs = readable(event_files, load_event_log, "event log")
-    rows = []
-    for ev_path, log in logs.items():
-        onsets = log.loc[log["event"].eq("stimulus_onset"), "event_time_unix"]
-        if onsets.empty:
-            warnings.warn(f"skipped {ev_path.name}: no stimulus onsets", stacklevel=2)
-            continue
-        eeg = next((p for p, (a, b) in spans.items()
-                    if a <= onsets.min() - margin_s and b >= onsets.max() + margin_s), None)
-        rows.append({"run": ev_path.stem, "events": ev_path, "eeg": eeg})
-    return pd.DataFrame(rows, columns=["run", "events", "eeg"])
+
+def _utc_day(t: float) -> str:
+    return pd.Timestamp(t, unit="s", tz="UTC").strftime("%Y-%m-%d")
+
+
+def find_runs(date: str | None = None, events_dir: Path | None = None, eeg_dir: Path | None = None,
+              margin_s: float = 1.0) -> pd.DataFrame:
+    """All runs of one day with their Muse recording, wherever the files are stored.
+
+    Searches *every* CSV below ``events_dir`` (default ``data/events``) and ``eeg_dir``
+    (default ``data/eeg``), in any subfolder, so day folders (``data/events/2026-11-30/``),
+    files directly in ``data/events/`` and old (``experiment_20261130T140517_…``) or new
+    (``experiment_2026-11-30_14-05-20_…``) file names all work. The day is taken from the
+    time stamps *inside* the files (UTC date of the first stimulus onset), not from folder
+    or file names. ``date=None`` keeps all days.
+
+    Returns the table of :func:`pair_runs`. ``runs.attrs`` keeps what is needed to explain
+    a missing recording (see :func:`require_eeg`).
+    """
+    from ps_eeg.common.config import EEG_DIR, EVENTS_DIR
+    from ps_eeg.common.loading import list_csv
+
+    events_dir, eeg_dir = Path(events_dir or EVENTS_DIR), Path(eeg_dir or EEG_DIR)
+    logs = _readable(list_csv(events_dir) if events_dir.is_dir() else [], load_event_log, "event log")
+    days = {p: _utc_day(sp[0]) for p, sp in ((p, _onset_span(log)) for p, log in logs.items()) if sp}
+    selected = {p: log for p, log in logs.items() if p in days and (date is None or days[p] == date)}
+    spans = _readable(list_csv(eeg_dir) if eeg_dir.is_dir() else [], _span, "Muse EEG CSV")
+    runs = _pair(selected, spans, margin_s)
+    runs.attrs.update(date=date, events_dir=str(events_dir), eeg_dir=str(eeg_dir),
+                      log_days=sorted(set(days.values())), eeg_spans={p.name: sp for p, sp in spans.items()})
+    return runs
+
+
+def require_eeg(runs: pd.DataFrame, margin: float = 1.0) -> pd.DataFrame:
+    """Runs that have a recording; if there is none, stop with an explanation of why.
+
+    The message says which logs were found for the day, which recordings exist on that
+    day and how they relate in time to the runs (e.g. recording started after the first
+    onset), so the cause (wrong ``DATE``, files in another folder, recording too short)
+    can be seen directly.
+    """
+    with_eeg = runs.loc[runs["eeg"].notna()]
+    if not with_eeg.empty:
+        return with_eeg
+    a = runs.attrs
+    date = a.get("date")
+    lines = [f"No run with a matching EEG recording for DATE = {date!r}."]
+    if runs.empty:
+        lines.append(f"No event log with stimulus onsets on that day below {a.get('events_dir')}.")
+        if a.get("log_days"):
+            lines.append("Days with event logs: " + ", ".join(a["log_days"]))
+        lines.append("Check DATE (UTC date of the run) and that the experiment_*.csv files are in data/events/.")
+        raise RuntimeError("\n".join(lines))
+    fmt = lambda t: pd.Timestamp(t, unit="s", tz="UTC").strftime("%H:%M:%S")
+    lines.append(f"{len(runs)} event logs found, but no Muse CSV below {a.get('eeg_dir')} covers any of them "
+                 "(from 1 s before the first to 1 s after the last onset).")
+    day_rec = {n: sp for n, sp in a.get("eeg_spans", {}).items()
+               if date is None or _utc_day(sp[0]) == date or _utc_day(sp[1]) == date}
+    if not a.get("eeg_spans"):
+        lines.append("No readable Muse CSV was found at all: put the MuseS-*.csv files into data/eeg/ (any subfolder).")
+    elif not day_rec:
+        days = sorted({_utc_day(sp[0]) for sp in a["eeg_spans"].values()})
+        lines.append("No recording on that day. Days with recordings: " + ", ".join(days))
+    else:
+        lines.append("Runs (UTC) and the recording that overlaps them most:")
+        for _, r in runs.iterrows():
+            best, overlap = None, 0.0
+            for n, (s0, s1) in day_rec.items():
+                ov = min(s1, r["end_unix"]) - max(s0, r["start_unix"])
+                if ov > overlap:
+                    best, overlap = n, ov
+            if best is None:
+                lines.append(f"  {r['run']}: {fmt(r['start_unix'])}–{fmt(r['end_unix'])}  no overlapping recording")
+            else:
+                s0, s1 = day_rec[best]
+                lead, tail = r["start_unix"] - s0, s1 - r["end_unix"]
+                problems = ([f"starts {-lead:.1f} s after the first onset"] if lead < margin else []) + \
+                           ([f"ends {-tail:.1f} s before the last onset"] if tail < margin else [])
+                lines.append(f"  {r['run']}: {fmt(r['start_unix'])}–{fmt(r['end_unix'])}  {best} "
+                             f"{fmt(s0)}–{fmt(s1)}: recording {' and '.join(problems)}")
+    raise RuntimeError("\n".join(lines))
 
 
 # --------------------------------------------------------------------- filtering
