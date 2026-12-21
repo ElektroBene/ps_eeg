@@ -5,6 +5,11 @@ One row per ``stimulus_onset``. Works with both log schemas:
 - old (10./23.11.): ``color_name``, ``response_target_color``
 - new (from 30.11.): ``stimulus_type``/``stimulus_name``, ``response_target_ids``
   (several targets separated by ``;``)
+- checkerboard VEP (from 21.12., ``vep_*.csv``): old schema with ``color_name`` =
+  ``pattern_A``/``pattern_B`` (the two phases of the checkerboard), plus
+  ``frame_index`` (display frame of the reversal), ``phase``, ``check_deg`` (check
+  size in degrees of visual angle) and ``eye`` (``beide``/``links``/``rechts``).
+  Every onset is a pattern reversal; there is no task.
 
 Key presses are assigned to the stimulus that was on screen at the time of
 the press (last onset ``<=`` press), not to the logged ``sequence_index``:
@@ -25,6 +30,8 @@ from ps_eeg.common.loading import load_event_log
 MIN_RT_S = 0.15
 #: Latest press that still counts as a response to the stimulus.
 MAX_RT_S = 1.5
+#: Extra per-onset columns of the checkerboard logs, copied into the trial table (NaN if absent).
+STIMULUS_INFO = ("frame_index", "check_deg", "eye")
 
 
 def _targets(events: pd.DataFrame) -> set[str]:
@@ -36,9 +43,11 @@ def _targets(events: pd.DataFrame) -> set[str]:
 
 
 def paradigm_of(stimuli: set[str], stimulus_type: str) -> str:
-    """Name of the experiment variant: ``black_white``, ``colors`` or ``signs``."""
+    """Name of the experiment variant: ``black_white``, ``colors``, ``signs`` or ``checkerboard``."""
     if stimulus_type == "image":
         return "signs"
+    if stimuli and all(s.startswith("pattern_") for s in stimuli):
+        return "checkerboard"
     return "black_white" if stimuli <= {"black", "white"} else "colors"
 
 
@@ -50,7 +59,8 @@ def trial_table(events: pd.DataFrame, run: str = "") -> pd.DataFrame:
     ``transition`` (``"previous→stimulus"``), ``soa_s`` (time to the next onset),
     ``is_target``, ``n_presses``, ``rt_s`` (first press after onset, NaN if none),
     ``outcome`` (hit, miss, false_alarm, correct_rejection, or ``passive`` if the
-    run has no presses at all), ``paradigm`` and ``task`` (``response``/``passive``).
+    run has no presses at all), ``paradigm``, ``task`` (``response``/``passive``) and
+    the checkerboard columns ``frame_index``, ``check_deg``, ``eye`` (NaN for other logs).
     """
     ev = events.sort_values("event_time_unix")
     onsets = ev.loc[ev["event"].eq("stimulus_onset")].copy()
@@ -92,6 +102,8 @@ def trial_table(events: pd.DataFrame, run: str = "") -> pd.DataFrame:
         trials["outcome"] = "passive"
     trials["paradigm"] = paradigm_of(set(trials["stimulus"]), stype)
     trials["task"] = "response" if has_presses else "passive"
+    for col in STIMULUS_INFO:
+        trials[col] = onsets[col].to_numpy() if col in onsets.columns else np.nan
     return trials
 
 
@@ -105,8 +117,11 @@ def comparisons(trials: pd.DataFrame, paradigm: str) -> list[tuple[str, dict[str
     """Condition contrasts for one paradigm, built from what was recorded.
 
     Returns ``(title, {label: boolean mask over trials})`` pairs:
-    black/white → white onset vs. black onset; otherwise each stimulus (up to 4);
-    with key presses → hit vs. correct rejection; with passive and response runs
+    black/white → white onset vs. black onset; checkerboard → all reversals
+    (without the first onset of a run, which is the appearance of the pattern, not a
+    reversal), per eye and per check size if several were recorded, and reversal to
+    pattern A vs. to B as a control (both must give the same VEP);
+    otherwise each stimulus (up to 4); with key presses → hit vs. correct rejection; with passive and response runs
     of the same paradigm → target with vs. without task.
     """
     def sel(**query):
@@ -120,6 +135,17 @@ def comparisons(trials: pd.DataFrame, paradigm: str) -> list[tuple[str, dict[str
     if paradigm == "black_white":
         out.append(("Luminance change", {"white onset (dark→bright)": p & sel(stimulus="white"),
                                          "black onset (bright→dark)": p & sel(stimulus="black")}))
+    elif paradigm == "checkerboard":
+        rev = p & trials["previous"].ne("start").to_numpy()
+        out.append(("Pattern reversal", {"all reversals": rev}))
+        for col, title, fmt in [("eye", "Per eye", "eye: {}"), ("check_deg", "Per check size", "{}° checks")]:
+            values = sorted(trials.loc[rev, col].dropna().unique())
+            if len(values) > 1:
+                out.append((title, {fmt.format(v): rev & sel(**{col: v}) for v in values}))
+        stimuli = sorted(trials.loc[rev, "stimulus"].unique())
+        if len(stimuli) == 2:
+            out.append(("Reversal to A vs. to B (control: should not differ)",
+                        {f"→ {s}": rev & sel(stimulus=s) for s in stimuli}))
     else:
         stimuli = sorted(trials.loc[p, "stimulus"].unique())[:4]
         out.append(("Per stimulus", {s: p & sel(stimulus=s) for s in stimuli}))

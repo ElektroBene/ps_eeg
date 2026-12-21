@@ -54,7 +54,8 @@ def test_trial_table_columns_and_soa(make_log):
     t = behavioral.trial_table(make_log(alternating(4) + [(21.0, "experiment_end", None, None)]),
                                run="experiment_01")
     assert list(t.columns) == ["run", "trial", "onset_unix", "stimulus", "previous", "transition",
-                               "soa_s", "is_target", "n_presses", "rt_s", "outcome", "paradigm", "task"]
+                               "soa_s", "is_target", "n_presses", "rt_s", "outcome", "paradigm", "task",
+                               "frame_index", "check_deg", "eye"]
     assert t["trial"].tolist() == [1, 2, 3, 4] and (t["run"] == "experiment_01").all()
     assert np.allclose(t["soa_s"].iloc[:3], 5.0) and np.isnan(t["soa_s"].iloc[-1])
 
@@ -148,6 +149,8 @@ def test_response_run_without_any_press_counts_as_passive(make_log):
     ({"red", "green", "blue"}, "color", "colors"),
     ({"black", "white", "red"}, "color", "colors"),
     ({"stop", "vorfahrt"}, "image", "signs"),
+    ({"pattern_A", "pattern_B"}, "color", "checkerboard"),
+    ({"pattern_A", "red"}, "color", "colors"),
 ])
 def test_paradigm_of(stimuli, stype, expected):
     assert behavioral.paradigm_of(stimuli, stype) == expected
@@ -215,3 +218,65 @@ def test_comparisons_limit_to_four_stimuli(make_log):
     trials = behavioral.trial_table(make_log(rows, targets=(), stimulus_type="color"))
     (_, masks), = behavioral.comparisons(trials, "colors")
     assert len(masks) == 4
+
+
+# ---------------------------------------------------------- checkerboard (VEP)
+
+def vep_log(n=200, eye="beide", check_deg=1.0, period=0.5, late=(), t0=1_797_856_025.408):
+    """Log like ``vep_*.csv`` of 21 Dec: old schema, pattern_A/B every 30 frames at 60 Hz.
+
+    ``late`` = reversal numbers that came one frame (16.7 ms) late, as seen in the recordings.
+    """
+    k = np.arange(n)
+    t = t0 + k * period + np.isin(k, late) / 60
+    rows = {"event_time_unix": np.r_[t0 - 0.004, t, t[-1] + 0.48],
+            "event": ["experiment_start"] + ["stimulus_onset"] * n + ["experiment_end"],
+            "color_name": [None] + ["pattern_A" if i % 2 == 0 else "pattern_B" for i in k] + [None],
+            "key": None, "response_target_color": None,
+            "frame_index": np.r_[np.nan, 30 * k, np.nan], "phase": np.r_[np.nan, k % 2, np.nan],
+            "check_deg": check_deg, "eye": eye}
+    return pd.DataFrame(rows)
+
+
+def test_checkerboard_trial_table():
+    t = behavioral.trial_table(vep_log(late=(50,)), run="vep_20261221T132614")
+    assert len(t) == 200 and (t["paradigm"] == "checkerboard").all()
+    assert (t["task"] == "passive").all() and not t["is_target"].any()
+    assert t["transition"].iloc[:3].tolist() == ["start→pattern_A", "pattern_A→pattern_B", "pattern_B→pattern_A"]
+    assert t["frame_index"].iloc[:3].tolist() == [0, 30, 60]
+    assert (t["check_deg"] == 1.0).all() and (t["eye"] == "beide").all()
+    assert np.isclose(t["soa_s"].median(), 0.5)
+    assert np.isclose(t.loc[49, "soa_s"], 0.5 + 1 / 60)               # late frame is visible in the SOA
+
+
+def test_checkerboard_columns_are_nan_for_other_logs(make_log):
+    t = behavioral.trial_table(make_log([(1.0, "stimulus_onset", "stop", None)]))
+    assert t[["frame_index", "check_deg", "eye"]].isna().all().all()
+
+
+def test_checkerboard_comparisons_skip_first_onset_and_add_control():
+    trials = behavioral.trial_table(vep_log(), run="r1")
+    out = dict(behavioral.comparisons(trials, "checkerboard"))
+    assert list(out) == ["Pattern reversal", "Reversal to A vs. to B (control: should not differ)"]
+    assert out["Pattern reversal"]["all reversals"].sum() == 199       # first onset = pattern appears
+    a, b = out["Reversal to A vs. to B (control: should not differ)"].values()
+    assert a.sum() == 99 and b.sum() == 100 and not (a & b).any()
+
+
+def test_checkerboard_comparisons_per_eye_and_check_size():
+    runs = [behavioral.trial_table(vep_log(20, eye=e, check_deg=d), run=f"{e}{d}")
+            for e, d in [("links", 1.0), ("rechts", 1.0), ("beide", 0.25)]]
+    trials = pd.concat(runs, ignore_index=True)
+    out = dict(behavioral.comparisons(trials, "checkerboard"))
+    assert {k: int(v.sum()) for k, v in out["Per eye"].items()} == {"eye: beide": 19, "eye: links": 19,
+                                                                    "eye: rechts": 19}
+    assert {k: int(v.sum()) for k, v in out["Per check size"].items()} == {"0.25° checks": 19, "1.0° checks": 38}
+
+
+def test_checkerboard_log_from_file(tmp_path):
+    """Round trip through ``load_event_log`` with the real column set of ``vep_*.csv``."""
+    log = vep_log(10)
+    log.insert(0, "unix_timestamp_ns", (log.pop("event_time_unix") * 1e9).astype(np.int64))
+    log.to_csv(tmp_path / "vep_20261221T132614.csv", index=False)
+    t = behavioral.load_trials([tmp_path / "vep_20261221T132614.csv"])
+    assert (t["paradigm"] == "checkerboard").all() and len(t) == 10

@@ -35,6 +35,33 @@ COMPONENTS = {
     "P3": ((0.30, 0.60), +1),
 }
 
+#: Pattern-reversal VEP (ISCEV standard, occipital Oz): N75, P100, N135.
+#: The Muse has no occipital electrode; at AF7/AF8/TP9/TP10 against the Fpz reference
+#: the VEP is small and may appear with inverted polarity, so read |amplitude| as well.
+VEP_COMPONENTS = {
+    "N75": ((0.060, 0.090), -1),
+    "P100": ((0.090, 0.130), +1),
+    "N135": ((0.130, 0.180), -1),
+}
+
+#: Component windows used for each experiment variant.
+PARADIGM_COMPONENTS = {"checkerboard": VEP_COMPONENTS}
+
+
+def stimulus_period(onsets_unix: np.ndarray, max_spread_s: float = 0.02) -> float | None:
+    """Regular stimulus interval (s) if the onsets come at a fixed rate, else None.
+
+    The median interval of a run is returned when 90 % of the intervals lie within
+    ±``max_spread_s`` of it (checkerboard: 500 ms ± 1 frame at 60 Hz; black/white:
+    5 s). Variable intervals (traffic signs: 3–5 s) give None. Used to mark the
+    following stimuli on the time axis of epochs that are longer than one interval.
+    """
+    d = np.diff(np.sort(np.asarray(onsets_unix, float)))
+    if len(d) < 2:
+        return None
+    med = float(np.median(d))
+    return med if np.mean(np.abs(d - med) <= max_spread_s) >= 0.9 else None
+
 
 # --------------------------------------------------------------------------- runs
 
@@ -252,17 +279,20 @@ def cluster_test(a: np.ndarray, b: np.ndarray, n_perm: int = 2000, alpha: float 
             for s, e, m in observed]
 
 
-def component_table(ep: np.ndarray, times: np.ndarray, n_boot: int = 1000, seed: int = 0) -> pd.DataFrame:
+def component_table(ep: np.ndarray, times: np.ndarray, n_boot: int = 1000, seed: int = 0,
+                    components: dict | None = None) -> pd.DataFrame:
     """Mean amplitude and peak latency per component window and channel.
 
     - mean amplitude  A = mean_{τ∈window} ERP(τ)   (robust against noise)
     - peak latency    τ_peak = argmax_τ s·ERP(τ), s = expected polarity
     95 % CIs from the trial bootstrap (same resampling for A and τ_peak).
+    ``components`` defaults to :data:`COMPONENTS` (N1…P3); use :data:`VEP_COMPONENTS`
+    for the checkerboard.
     """
     rng = np.random.default_rng(seed)
     boots = [np.nanmean(ep[rng.integers(0, len(ep), len(ep))], axis=0) for _ in range(n_boot)]
     rows = []
-    for name, ((lo, hi), sign) in COMPONENTS.items():
+    for name, ((lo, hi), sign) in (components or COMPONENTS).items():
         m = (times >= lo) & (times <= hi)
         for c, ch in enumerate(CHANNELS.values()):
             def measure(avg):

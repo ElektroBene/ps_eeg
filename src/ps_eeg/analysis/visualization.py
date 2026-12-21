@@ -26,7 +26,7 @@ def _axes(title: str, sharey: bool = True):
     return fig, {ch: axes[LAYOUT[ch]] for ch in CHANNELS.values()}
 
 
-def _component_bands(ax):
+def _component_bands(ax, components: dict = COMPONENTS):
     """Shade the component windows over the full height of the panel.
 
     Negative components (N1, N2) violet, positive ones (P2, P3) green, so the
@@ -34,7 +34,7 @@ def _component_bands(ax):
     mix. Each band is labelled at the top with its name, polarity and range.
     """
     tr = ax.get_xaxis_transform()
-    for i, (name, ((lo, hi), sign)) in enumerate(COMPONENTS.items()):
+    for i, (name, ((lo, hi), sign)) in enumerate(components.items()):
         color = COMPONENT_COLORS[sign]
         ax.axvspan(lo * 1e3, hi * 1e3, color=color, alpha=0.13, linewidth=0, zorder=0)
         for edge in (lo, hi):
@@ -43,6 +43,29 @@ def _component_bands(ax):
         ax.text((lo + hi) / 2 * 1e3, y, f"{name} ({'−' if sign < 0 else '+'})", transform=tr,
                 ha="center", va="top", fontsize=7.5, color=color, fontweight="bold",
                 bbox=dict(boxstyle="round,pad=0.15", facecolor="white", edgecolor="none", alpha=0.8))
+
+
+def mark_events(fig, period_s: float | None, label: str = "next stimulus"):
+    """Mark the other stimuli of a regular sequence on every panel of ``fig``.
+
+    For a fixed interval T (e.g. checkerboard reversals every 500 ms) dashed grey lines
+    are drawn at k·T (k ≠ 0) inside the time axis (in ms), labelled at the top, so that
+    responses to the next and previous stimulus are not mistaken for late components.
+    Does nothing if ``period_s`` is None (irregular intervals).
+    """
+    if not period_s:
+        return fig
+    for ax in fig.axes:
+        if ax.get_label() == "<colorbar>":
+            continue
+        lo, hi = ax.get_xlim()
+        k = np.arange(np.ceil(lo / (period_s * 1e3)), np.floor(hi / (period_s * 1e3)) + 1)
+        for x in k[k != 0] * period_s * 1e3:
+            ax.axvline(x, color="0.35", linestyle="--", linewidth=1.0, zorder=1)
+        if (k == 1).any():   # one label at the first following stimulus (title sits on the left)
+            ax.text(period_s * 1e3, 1.0, f" {label}", transform=ax.get_xaxis_transform(),
+                    fontsize=7, color="0.35", va="bottom", ha="left")
+    return fig
 
 
 def _headroom(axes, frac: float = 0.25):
@@ -57,8 +80,8 @@ def _headroom(axes, frac: float = 0.25):
 def _decorate(ax, times, ch, windows: bool, xlabel: bool):
     ax.axvline(0, color="k", linewidth=0.8)
     ax.axhline(0, color="k", linewidth=0.5)
-    if windows:
-        _component_bands(ax)
+    if windows:   # True → N1…P3, or a dict of windows such as eeg.VEP_COMPONENTS
+        _component_bands(ax, windows if isinstance(windows, dict) else COMPONENTS)
     ax.set_title(ch, loc="left", fontsize=10)
     ax.set_xlim(times[0] * 1e3, times[-1] * 1e3)
     ax.set_ylabel("µV")
@@ -108,7 +131,8 @@ def plot_erps(times: np.ndarray, conditions: dict[str, np.ndarray], title: str,
     return fig, results
 
 
-def plot_difference(times: np.ndarray, a: np.ndarray, b: np.ndarray, title: str, n_boot: int = 1000):
+def plot_difference(times: np.ndarray, a: np.ndarray, b: np.ndarray, title: str, n_boot: int = 1000,
+                    windows: bool | dict = True):
     """Difference wave D(τ) = ERP_a − ERP_b with 95 % bootstrap band.
 
     Trials of a and b are resampled independently, so the band is the
@@ -124,7 +148,7 @@ def plot_difference(times: np.ndarray, a: np.ndarray, b: np.ndarray, title: str,
         ax = axes[ch]
         ax.fill_between(times * 1e3, lo[c], hi[c], color="0.6", alpha=0.3, linewidth=0, label="95 % CI")
         ax.plot(times * 1e3, diff[c], color="k", linewidth=1.5, label="difference")
-        _decorate(ax, times, ch, True, xlabel=LAYOUT[ch][0] == 1)
+        _decorate(ax, times, ch, windows, xlabel=LAYOUT[ch][0] == 1)
         ax.legend(frameon=False, fontsize=7, loc="lower left")
     _headroom(axes)
     fig.tight_layout()
@@ -142,19 +166,25 @@ def plot_erp_image(times: np.ndarray, ep: np.ndarray, title: str, order: np.ndar
     """
     order = np.arange(len(ep)) if order is None else np.argsort(order, kind="stable")
     fig, axes = _axes(title, sharey=False)
-    lim = vlim or np.nanpercentile(np.abs(ep), 95)
-    im = None
+    images = {}
     for c, ch in enumerate(CHANNELS.values()):
-        ax = axes[ch]
         rows = [k for k in order if np.isfinite(ep[k, c, 0])]
-        ax.set_title(ch, loc="left", fontsize=10)
-        if not rows:                                     # e.g. TP10 railing in every trial
-            ax.text(0.5, 0.5, "no clean trials", transform=ax.transAxes, ha="center", color="0.4")
-            continue
         img = ep[rows, c]
         if smooth > 1 and len(img) >= smooth:
             kernel = np.ones(smooth) / smooth
             img = np.apply_along_axis(lambda col: np.convolve(col, kernel, mode="same"), 0, img)
+        images[ch] = (rows, img)
+    # colour scale from the smoothed images, so heavy smoothing does not leave them pale
+    shown = [img for _, img in images.values() if len(img)]
+    lim = vlim or (np.nanpercentile(np.abs(np.concatenate(shown)), 98) if shown else 1.0)
+    im = None
+    for c, ch in enumerate(CHANNELS.values()):
+        ax = axes[ch]
+        rows, img = images[ch]
+        ax.set_title(ch, loc="left", fontsize=10)
+        if not rows:                                     # e.g. TP10 railing in every trial
+            ax.text(0.5, 0.5, "no clean trials", transform=ax.transAxes, ha="center", color="0.4")
+            continue
         im = ax.imshow(img, aspect="auto", cmap="RdBu_r", vmin=-lim, vmax=lim, origin="lower",
                        extent=[times[0] * 1e3, times[-1] * 1e3, 0, len(rows)], interpolation="nearest")
         if markers_s is not None:
@@ -356,11 +386,14 @@ def plot_itc_courses(times: np.ndarray, conditions: dict[str, tuple[np.ndarray, 
         ax.axvline(0, color="k", linewidth=0.8)
         ax.set_title(ch, loc="left", fontsize=10)
         ax.set_xlim(ms[0], ms[-1])
-        ax.set_ylim(0, None)
         ax.set_ylabel("ITC")
         if LAYOUT[ch][0] == 1:
             ax.set_xlabel(f"time after {event} [ms]")
         ax.legend(frameon=False, fontsize=7, loc="upper right")
+    # shared y-axis from 0 to the highest curve or threshold of all panels
+    top = max([np.nanmax(curve) for curve, _ in conditions.values() if np.isfinite(curve).any()]
+              + [float(itc_threshold(int(max(1, np.nanmin(n))))) for _, n in conditions.values()], default=1.0)
+    axes["AF7"].set_ylim(0, 1.1 * top)
     axes["AF7"].text(0.01, 0.97, "dashed: p < .05 (Rayleigh)   dotted: chance", transform=axes["AF7"].transAxes,
                      fontsize=7, va="top")
     fig.tight_layout()

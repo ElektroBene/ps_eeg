@@ -97,3 +97,20 @@ def test_plot_itc_and_courses():
     fig = viz.plot_itc_courses(TIMES, {"a": (maps[:, 2], np.array([16, 16, 15, 4])),
                                        "b": (maps[:, 3], np.array([38, 38, 38, 38]))}, "alpha ITC")
     assert len(panels(fig)) == 4
+
+
+def test_vep_windows_and_event_markers():
+    from ps_eeg.analysis import eeg
+
+    times = np.arange(round(-0.1 * FS), round(0.6 * FS) + 1) / FS
+    ep = np.random.default_rng(0).normal(0, 5, (40, 4, len(times)))
+    fig, _ = viz.plot_erps(times, {"all reversals": ep}, "vep", windows=eeg.VEP_COMPONENTS, test=False, n_boot=20)
+    labels = [t.get_text() for ax in panels(fig) for t in ax.texts]
+    assert "P100 (+)" in labels and "P3 (+)" not in labels
+    viz.mark_events(fig, 0.5, "next reversal")
+    for ax in panels(fig):
+        assert any(np.allclose(line.get_xdata(), 500) for line in ax.lines)
+        assert not any(np.allclose(line.get_xdata(), 1000) for line in ax.lines)   # outside the axis
+    n_lines = sum(len(ax.lines) for ax in fig.axes)
+    viz.mark_events(fig, None)                                                  # irregular: nothing
+    assert sum(len(ax.lines) for ax in fig.axes) == n_lines

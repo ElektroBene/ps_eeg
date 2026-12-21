@@ -355,3 +355,58 @@ def test_component_table_finds_known_components():
     assert p3["mean_ci_low"] < p3["mean_uV"] < p3["mean_ci_high"]
     assert tab.loc[("P3", "TP9"), "n_trials"] == 19 and tab.loc[("P3", "AF7"), "n_trials"] == 20
     assert len(tab) == len(eeg.COMPONENTS) * len(eeg.CHANNELS)
+
+
+# --------------------------------------------------------- checkerboard (VEP)
+
+@pytest.mark.parametrize("intervals, expected", [
+    (np.full(199, 0.5), 0.5),                                               # checkerboard
+    (np.r_[np.full(190, 0.5), np.full(6, 0.5 + 1 / 60), [0.485, 0.49, 0.51]], 0.5),   # late/dropped frames
+    (np.full(12, 5.0), 5.0),                                                # black/white
+    (np.array([3.4, 4.9, 3.1, 4.2, 3.7, 4.5]), None),                       # traffic signs: irregular
+    (np.array([0.5]), None),                                                # too short
+])
+def test_stimulus_period(intervals, expected):
+    onsets = 1000 + np.r_[0, np.cumsum(intervals)]
+    period = eeg.stimulus_period(onsets)
+    assert period == expected if expected is None else np.isclose(period, expected)
+
+
+def test_vep_latencies_survive_the_pipeline(tmp_path, write_muse_csv):
+    """Known pattern-reversal VEP every 500 ms (inverted at AF7/AF8 like at the frontal Muse
+    electrodes) → after loading, filtering and epoching the P100 trough lies at 100 ms + display
+    delay, and the next reversal's response starts after +500 ms, not before."""
+    onsets = 2.0 + 0.5 * np.arange(100)
+    delay = 0.015
+
+    def vep(s):
+        return (-2 * np.exp(-(s - 0.075) ** 2 / (2 * 0.012 ** 2)) + 3 * np.exp(-(s - 0.100) ** 2 / (2 * 0.015 ** 2))
+                - 2.5 * np.exp(-(s - 0.140) ** 2 / (2 * 0.02 ** 2)))
+
+    def signal(t):
+        x = np.random.default_rng(0).normal(0, 2, (len(t), 4))
+        for o in onsets:
+            s = t - o - delay
+            m = (s > 0) & (s < 0.4)
+            x[m] += vep(s[m])[:, None] * np.array([0.6, -1, -1, 0.6])
+        return x
+    path, _ = write_muse_csv(tmp_path / "muse.csv", duration_s=55, signal=signal)
+    t, x, fs = eeg.load_filtered(path)
+    times, ep = eeg.epochs(t, x, fs, t[0] + onsets, -0.1, 0.6)
+    avg = eeg.erp(eeg.baseline(ep, times, (-0.1, 0.0)))
+    win = (times > 0.09) & (times < 0.14)
+    assert abs(times[win][np.argmin(avg[1, win])] - (0.100 + delay)) <= 2 / fs       # inverted P100 at AF7
+    assert abs(times[win][np.argmax(avg[0, win])] - (0.100 + delay)) <= 2 / fs       # upright at TP9
+    quiet = (times > 0.25) & (times < 0.5)
+    assert np.abs(avg[1, quiet]).max() < 0.6
+
+
+def test_component_table_with_vep_windows():
+    fs = 256.0
+    times = np.arange(-0.1, 0.5, 1 / fs)
+    wave = -3 * np.exp(-((times - 0.105) ** 2) / (2 * 0.012 ** 2))   # P100 with inverted polarity
+    ep = np.random.default_rng(0).normal(0, 1, (200, 4, len(times))) + wave
+    tab = eeg.component_table(ep, times, n_boot=100, components=eeg.VEP_COMPONENTS)
+    assert set(tab["component"]) == {"N75", "P100", "N135"}
+    p100 = tab.set_index(["component", "channel"]).loc[("P100", "AF7")]
+    assert p100["mean_uV"] < -1 and p100["mean_ci_high"] < 0                # sign is kept, CI excludes 0

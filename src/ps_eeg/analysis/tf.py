@@ -109,26 +109,24 @@ def cluster_test_nd(a: np.ndarray, b: np.ndarray | None = None, n_perm: int = 10
     """
     a = a[np.isfinite(a.reshape(len(a), -1)[:, 0])]
     rng = np.random.default_rng(seed)
+    shape = a.shape[1:]
     if b is None:
         if len(a) < 3:
-            return np.zeros(a.shape[1:], bool), []
+            return np.zeros(shape, bool), []
         df = len(a) - 1
-        tstat = lambda x: stats.ttest_1samp(x, 0, axis=0).statistic
-        data = a
-
-        def shuffled():
-            return tstat(data * rng.choice([-1.0, 1.0], len(data)).reshape((-1,) + (1,) * (data.ndim - 1)))
+        t_obs = stats.ttest_1samp(a, 0, axis=0).statistic
+        # random ±1 per trial, drawn in the same order as one call per permutation
+        draws = (rng.choice([-1.0, 1.0], len(a)) for _ in range(n_perm))
+        null_t = _sign_flip_t(a.reshape(len(a), -1), draws, n_perm)
     else:
         b = b[np.isfinite(b.reshape(len(b), -1)[:, 0])]
         if len(a) < 3 or len(b) < 3:
-            return np.zeros(a.shape[1:], bool), []
+            return np.zeros(shape, bool), []
         df = len(a) + len(b) - 2
-        tstat = lambda x, y: stats.ttest_ind(x, y, axis=0, equal_var=False).statistic
-        pooled, na = np.concatenate([a, b]), len(a)
-
-        def shuffled():
-            p = rng.permutation(len(pooled))
-            return tstat(pooled[p[:na]], pooled[p[na:]])
+        t_obs = stats.ttest_ind(a, b, axis=0, equal_var=False).statistic
+        pooled = np.concatenate([a, b]).reshape(len(a) + len(b), -1)
+        draws = (rng.permutation(len(pooled))[:len(a)] for _ in range(n_perm))
+        null_t = _shuffle_welch_t(pooled, len(a), draws, n_perm)
 
     t_crit = stats.t.ppf(1 - alpha / 2, df)
 
@@ -141,12 +139,11 @@ def cluster_test_nd(a: np.ndarray, b: np.ndarray | None = None, n_perm: int = 10
                 out.append((region, t[region].sum()))
         return out
 
-    t_obs = tstat(a) if b is None else tstat(a, b)
     observed = clusters(t_obs)
     mask = np.zeros(t_obs.shape, bool)
     if not observed:
         return mask, []
-    null = np.array([max((abs(m) for _, m in clusters(shuffled())), default=0.0) for _ in range(n_perm)])
+    null = np.array([max((abs(m) for _, m in clusters(t.reshape(shape))), default=0.0) for t in null_t])
     result = []
     for region, mass in observed:
         p = (np.sum(null >= abs(mass)) + 1) / (n_perm + 1)
@@ -154,6 +151,54 @@ def cluster_test_nd(a: np.ndarray, b: np.ndarray | None = None, n_perm: int = 10
         if p < 0.05:
             mask |= region
     return mask, result
+
+
+# Permutation statistics as matrix products: a sign flip or a relabelling only changes the
+# weights of the trials, so the sums Σ w_k x_k of all permutations are one product W @ X.
+# This gives the same values as recomputing the test per permutation, but stays fast for
+# the ~1600 reversals of the checkerboard runs. Permutations are processed in chunks.
+_CHUNK = 64
+
+
+def _chunks(draws, n_perm):
+    batch = []
+    for d in draws:
+        batch.append(d)
+        if len(batch) == _CHUNK:
+            yield np.array(batch)
+            batch = []
+    if batch:
+        yield np.array(batch)
+
+
+def _sign_flip_t(x, draws, n_perm):
+    """One-sample t of x (trials × points) for every row of ±1 weights → (n_perm, points)."""
+    x = np.asarray(x, np.float64)                          # cast once, not per chunk
+    n = len(x)
+    sumsq = np.sum(x * x, axis=0)
+    out = []
+    for w in _chunks(draws, n_perm):
+        mean = (w @ x) / n
+        var = (sumsq - n * mean ** 2) / (n - 1)          # Σx² is unchanged by sign flips
+        out.append(mean / np.sqrt(var / n))
+    return np.concatenate(out)
+
+
+def _shuffle_welch_t(x, na, draws, n_perm):
+    """Welch t between the trials picked by each draw (indices of group a) and the rest."""
+    x = np.asarray(x, np.float64)
+    n, nb = len(x), len(x) - na
+    total, total_sq = x.sum(axis=0), np.sum(x * x, axis=0)
+    out = []
+    for idx in _chunks(draws, n_perm):
+        w = np.zeros((len(idx), n))
+        np.put_along_axis(w, idx, 1.0, axis=1)
+        sa, qa = w @ x, w @ (x * x)
+        sb, qb = total - sa, total_sq - qa
+        ma, mb = sa / na, sb / nb
+        va, vb = (qa - na * ma ** 2) / (na - 1), (qb - nb * mb ** 2) / (nb - 1)
+        out.append((ma - mb) / np.sqrt(va / na + vb / nb))
+    return np.concatenate(out)
 
 
 def realign(x: np.ndarray, times: np.ndarray, shift_s: np.ndarray, tmin: float, tmax: float):
@@ -348,9 +393,16 @@ def itc_cluster_test(u: np.ndarray, n_perm: int = 1000, alpha: float = 0.05,
     mask = np.zeros(u.shape[1:], bool)
     if not observed:
         return mask, []
-    flip = (1,) * (u.ndim - 1)
-    null = np.array([max((m for _, m in clusters(u * rng.choice([-1.0, 1.0], n).reshape((-1,) + flip))),
-                         default=0.0) for _ in range(n_perm)])
+    flat = u.reshape(n, -1).astype(np.complex128)
+    draws = (rng.choice([-1.0, 1.0], n) for _ in range(n_perm))
+
+    def null_masses():
+        for w in _chunks(draws, n_perm):
+            for z in n * (np.abs(w @ flat) / n) ** 2:           # Rayleigh Z of the flipped trials
+                labels, k = ndimage.label(z.reshape(u.shape[1:]) > z_crit)
+                yield ndimage.sum(z.reshape(u.shape[1:]), labels, range(1, k + 1)).max() if k else 0.0
+
+    null = np.fromiter(null_masses(), float, n_perm)
     result = []
     for region, mass in observed:
         p = (np.sum(null >= mass) + 1) / (n_perm + 1)
@@ -374,11 +426,17 @@ def ppc_difference_test(ua: np.ndarray, ub: np.ndarray, n_perm: int = 1000, alph
         return np.zeros(ua.shape[1:], bool), []
     rng = np.random.default_rng(seed)
     pooled, na = np.concatenate([ua, ub]), len(ua)
+    flat, nb = pooled.reshape(len(pooled), -1).astype(np.complex128), len(pooled) - na
+    total = flat.sum(axis=0)
+    draws = (rng.permutation(len(pooled))[:na] for _ in range(n_perm))
     shuffles = []
-    for _ in range(n_perm):
-        p = rng.permutation(len(pooled))
-        shuffles.append(ppc(pooled[p[:na]]) - ppc(pooled[p[na:]]))
-    shuffles = np.array(shuffles)
+    for idx in _chunks(draws, n_perm):                     # PPC of both groups from Σ u_k as W @ U
+        w = np.zeros((len(idx), len(pooled)))
+        np.put_along_axis(w, idx, 1.0, axis=1)
+        sa = w @ flat
+        sb = total - sa
+        shuffles.append((np.abs(sa) ** 2 - na) / (na * (na - 1)) - (np.abs(sb) ** 2 - nb) / (nb * (nb - 1)))
+    shuffles = np.concatenate(shuffles).reshape((n_perm,) + ua.shape[1:])
     thr = np.quantile(np.abs(shuffles[: min(200, n_perm)]), 1 - alpha / 2)
 
     def clusters(d):
