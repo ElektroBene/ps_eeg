@@ -461,3 +461,52 @@ def test_component_table_with_vep_windows():
     assert set(tab["component"]) == {"N75", "P100", "N135"}
     p100 = tab.set_index(["component", "channel"]).loc[("P100", "AF7")]
     assert p100["mean_uV"] < -1 and p100["mean_ci_high"] < 0                # sign is kept, CI excludes 0
+
+
+# ------------------------------------------- clipping, latency per run, steady state
+
+def test_clip_fraction_finds_railed_channel_that_reject_keeps(tmp_path):
+    fs, t0 = 256.0, 1_800_000_000.0
+    n = int(20 * fs)
+    t = np.arange(n) / fs
+    x = np.full((n, 4), 720.0) + np.random.default_rng(0).normal(0, 5, (n, 4))
+    x[:, 0] = np.clip(720 + 5000 * np.sin(2 * np.pi * 50 * t), 0, 1450)     # mains drives TP9 to the limits
+    lines = ["Timestamp,PacketType,Data"] + [
+        f'{int((t0 + ti) * 1e6)},EEG,"{",".join(f"{v:.3f}" for v in row)}"' for ti, row in zip(t, x)]
+    path = tmp_path / "MuseS-test.csv"
+    path.write_text("\n".join(lines))
+    onsets = t0 + np.array([5.0, 10.0, 100.0])                              # last one outside the recording
+
+    frac = eeg.clip_fraction(path, onsets, -0.2, 0.8)
+    assert frac.shape == (3, 4)
+    assert (frac[:2, 0] > 0.5).all() and (frac[:2, 1:] == 0).all()
+    assert np.isnan(frac[2]).all()
+
+    tt, y, fs_fit = eeg.load_filtered(path)
+    _, ep = eeg.epochs(tt, y, fs_fit, onsets[:2], -0.2, 0.8)
+    assert eeg.reject(ep)[:, 0].all()                                       # peak-to-peak test is blind for it
+
+
+def test_peak_latency_and_ci():
+    times = np.arange(-0.1, 0.6, 1 / 256)
+    peak = np.exp(-((times - 0.24) / 0.02) ** 2)
+    ep = np.random.default_rng(1).normal(0, 0.5, (200, 4, len(times)))
+    ep[:, [0, 3]] += peak
+    assert abs(eeg.peak_latency(ep, times, [0, 3], (0.15, 0.35)) - 0.24) < 0.01
+    lo, hi = eeg.peak_latency_ci(ep, times, [0, 3], (0.15, 0.35), n_boot=100)
+    assert lo <= 0.24 + 0.004 and hi >= 0.24 - 0.004 and hi - lo < 0.03
+
+
+def test_harmonic_snr_detects_response_independent_of_delay():
+    fs = 256.0
+    t = np.arange(int(110 * fs)) / fs
+    onsets = 5 + 0.5 * np.arange(200)
+    noise = np.random.default_rng(2).normal(0, 1, (len(t), 2))
+    snr = []
+    for delay in (0.0, 0.08):
+        x = noise.copy()
+        x[:, 0] += 0.5 * np.cos(2 * np.pi * 8 * (t - delay))                 # 4th harmonic of 2 Hz
+        snr.append(eeg.harmonic_snr(t, x, fs, onsets, 0.5, (3, 4, 5)))
+    for s in snr:
+        assert s.shape == (3, 2)
+        assert s[1, 0] > 50 and s[1, 1] < 10
