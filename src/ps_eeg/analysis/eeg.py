@@ -27,6 +27,11 @@ from ps_eeg.common.timing.synchronization import NOMINAL_FS
 #: Muse S electrode order in the CSV (ch1…ch4).
 CHANNELS = {"ch1": "TP9", "ch2": "AF7", "ch3": "AF8", "ch4": "TP10"}
 
+#: Limits of the Muse S raw signal (µV); samples at or beyond them are clipped.
+ADC_LOW_UV, ADC_HIGH_UV = 0.0, 1449.0
+#: Largest share of clipped raw samples an epoch may contain (per channel).
+MAX_CLIPPED = 0.01
+
 #: Latency windows (s) and expected polarity (−1 negative, +1 positive peak).
 COMPONENTS = {
     "N1": ((0.08, 0.15), -1),
@@ -289,6 +294,23 @@ def reject(ep: np.ndarray, threshold_uv: float = 100.0) -> np.ndarray:
     return np.isfinite(ptp) & (ptp <= threshold_uv)
 
 
+def clip_fraction(path: Path, events_unix: np.ndarray, tmin: float, tmax: float,
+                  low_uv: float = ADC_LOW_UV, high_uv: float = ADC_HIGH_UV) -> np.ndarray:
+    """Share of clipped raw samples per epoch and channel (trials × channels), 0…1.
+
+    With bad electrode contact the mains hum drives the amplifier to its limits
+    (0 / 1450 µV) and the EEG in between is lost. After the notch and band-pass such an
+    epoch looks small and clean, so the peak-to-peak test in :func:`reject` does *not*
+    find it; it has to be checked on the raw signal. Epochs outside the recording are NaN.
+    """
+    raw = load_muse_eeg(path)
+    t = raw["time_fitted"].to_numpy()
+    x = raw[list(CHANNELS)].to_numpy()
+    clipped = ((x <= low_uv) | (x >= high_uv)).astype(float)
+    _, ep = epochs(t, clipped, (len(t) - 1) / (t[-1] - t[0]), events_unix, tmin, tmax)
+    return ep.mean(axis=-1)
+
+
 def masked(ep: np.ndarray, keep: np.ndarray) -> np.ndarray:
     """Copy of ``ep`` with rejected trial/channel pairs set to NaN."""
     out = ep.copy()
@@ -398,3 +420,45 @@ def component_table(ep: np.ndarray, times: np.ndarray, n_boot: int = 1000, seed:
                          "mean_ci_high": np.percentile(ba, 97.5), "peak_ms": lat,
                          "peak_ci_low": np.percentile(bl, 2.5), "peak_ci_high": np.percentile(bl, 97.5)})
     return pd.DataFrame(rows)
+
+
+# ------------------------------------------------------- latency per run, steady state
+
+def peak_latency(ep: np.ndarray, times: np.ndarray, channels: list[int],
+                 window: tuple[float, float]) -> float:
+    """Latency (s) of the largest positive value of the ERP, averaged over ``channels``."""
+    m = (times >= window[0]) & (times <= window[1])
+    return float(times[m][np.argmax(np.nanmean(np.nanmean(ep[:, channels], axis=0), axis=0)[m])])
+
+
+def peak_latency_ci(ep: np.ndarray, times: np.ndarray, channels: list[int], window: tuple[float, float],
+                    n_boot: int = 1000, seed: int = 0) -> tuple[float, float]:
+    """95 % bootstrap interval (trials resampled) of :func:`peak_latency`."""
+    rng = np.random.default_rng(seed)
+    b = [peak_latency(ep[rng.integers(0, len(ep), len(ep))], times, channels, window) for _ in range(n_boot)]
+    lo, hi = np.percentile(b, [2.5, 97.5])
+    return float(lo), float(hi)
+
+
+def harmonic_snr(t: np.ndarray, x: np.ndarray, fs: float, onsets_unix: np.ndarray, period_s: float,
+                 harmonics: tuple[int, ...], cycles: int = 20) -> np.ndarray:
+    """Steady-state response: power at multiples of the stimulus rate / power beside them.
+
+    Segments of ``cycles`` stimulus periods, each starting at a stimulus, are averaged in the
+    time domain (keeps what is locked to the stimulation) and Fourier transformed with a Hann
+    window. The SNR of harmonic h is the power at h/period_s divided by the mean power of 6
+    neighbouring bins on each side (3…8 bins away). Expected value 1 without a response. A
+    constant delay of a recording only turns the phase, so the SNR does not depend on it.
+    Returns (harmonics, channels).
+    """
+    n = int(round(cycles * period_s * fs))
+    starts = np.searchsorted(t, np.asarray(onsets_unix)[:-cycles:cycles])
+    seg = np.mean([x[i:i + n] for i in starts if i + n <= len(x)], axis=0)
+    p = np.abs(np.fft.rfft((seg - seg.mean(axis=0)) * np.hanning(n)[:, None], axis=0)) ** 2
+    f = np.fft.rfftfreq(n, 1 / fs)
+    out = []
+    for h in harmonics:
+        i = int(np.argmin(np.abs(f - h / period_s)))
+        beside = np.r_[i - 8:i - 2, i + 3:i + 9]
+        out.append(p[i] / p[beside[beside > 0]].mean(axis=0))
+    return np.array(out)
